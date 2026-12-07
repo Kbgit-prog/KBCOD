@@ -30,7 +30,7 @@ Aucune fonction n'est encore validée sur une boutique Shopify réelle (en atten
 | Dupliquer, restaurer, versions | Cahier | — | 50 versions | P1 | IMPL, TEST-B | Restauration crée une version |
 | Multi-étapes | S2 | T | — | P3 | BACKLOG | — |
 | Multilingue | S1 | T | Textes libres par formulaire (1 langue/formulaire) | P2 | LIMITÉ | Traductions multiples : backlog |
-| Bouton « Shopify Checkout » | S3 | C | — | P3 | BACKLOG (hors COD) | — |
+| Bouton « Shopify Checkout » | S3 | C | Bloc « Bouton paiement Shopify » | P3 | IMPL (v2) | Ouvre /cart/<variante>:<qté> |
 
 ## Commandes (priorité 5 / intégrité)
 
@@ -106,3 +106,25 @@ Aucune fonction n'est encore validée sur une boutique Shopify réelle (en atten
 | RGPD Shopify (redact, data_request) | Shopify | IMPL, TEST-A |
 | Paiements partiels | T | Hors périmètre initial (cahier §18) |
 | Autocomplétion Google Maps | Cahier | BACKLOG (payant au-delà du quota gratuit ; autocomplétion navigateur disponible) |
+
+## Ajouts v2 (organisation et fonctions observées dans la vidéo EasySell du 25/11/2026)
+
+| Fonctionnalité | Statut KB v2 | Amélioration KB |
+|---|---|---|
+| Navigation Accueil / Créateur / Offres / Intégrations / Statistiques / Paramètres | IMPL | + Commandes, + Aide intégrée avec recherche |
+| Créateur sur une page : type, bouton d'achat, pays (puces), champs en accordéon, « Ajouter des champs » (Shopify / personnalisés) | IMPL | Aperçu en direct permanent (mobile/ordinateur, états Bouton/Formulaire/Erreurs) |
+| Styles prêts (filtres par couleur) + réglages fins | IMPL (8 styles) | Gratuits ; dégradés, 6 animations |
+| Bouton d'achat + bouton collant | IMPL | Visible seulement quand le bouton d'achat sort de l'écran (option) |
+| Bouton WhatsApp, bouton lien, bouton paiement Shopify | IMPL | Message WhatsApp avec variables |
+| Validation téléphone (auto, mobile seulement, pays du formulaire), préfixe | IMPL, TEST-A | libphonenumber côté serveur |
+| Packs (bundles) | IMPL, TEST-A (prix serveur) | Remplace le produit seul, livraison offerte possible |
+| Google Sheets : colonnes A, B, C…, insertion en haut, onglet Abandons | IMPL, TEST-A | Colonnes vides réservées aux notes |
+| Pixels : Taboola, Kwai, pixels par produit, événements AddToCart/AddPaymentInfo/ViewContent, coupure globale | IMPL | Meta CAPI dédupliqué |
+| SMS/WhatsApp : textes OTP avec aperçu, nom de boutique | IMPL | — |
+| Abandons : lien de récupération prérempli + remise unique | IMPL, TEST-A | Bouton « Lien / WhatsApp » pour relance manuelle gratuite |
+| Fraude : zones de texte (téléphones, e-mails, IP bloqués/autorisés), codes postaux | IMPL, TEST-A | Fenêtres glissantes, IP partagées signalées plutôt que bloquées |
+| Général : activation globale, redirection (message, statut, URL, WhatsApp), frais COD | IMPL | — |
+| Visibilité : produits inclus/exclus, montant min/max | IMPL | Contrôle refait par le serveur |
+| Accueil : guide de démarrage | IMPL | État réel de l'app embed lu dans le thème (scope read_themes) |
+| Statistiques : période, évolution %, courbe, entonnoir, UTM, meilleurs produits | IMPL, TEST-A | — |
+| Autocomplétion d'adresse Google | IMPL | Clé du marchand, quota gratuit Google |

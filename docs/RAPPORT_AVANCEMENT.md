@@ -1,3 +1,17 @@
+# Rapport d'avancement — 07/12/2026 (v2)
+
+## v2 — refonte façon EasySell, en mieux
+| Domaine | Livré |
+|---|---|
+| Admin | Nouvelle navigation (Accueil, Créateur, Offres, Intégrations, Commandes, Statistiques, Paramètres, Aide), barre « modifications non enregistrées », aide « Comment ça marche ? » sur chaque écran |
+| Formulaire | Schéma v2 (styles prêts, boutons animés, icônes, libellés à gauche, boutons WhatsApp/lien/paiement Shopify), rendu vitrine refait, OTP 4 cases |
+| Offres | Packs (bundles) ajoutés ; éditeurs repensés |
+| Intégrations | Sheets colonnes A..Z + onglet Abandons ; pixels Taboola/Kwai/par produit ; OTP personnalisable ; autocomplétion Google |
+| Paramètres | Général (activation, redirection, frais COD), Visibilité, Abandons (lien + remise sécurisés), Fraude (listes texte, codes postaux) |
+| Statistiques | Comparaison période précédente, courbe, entonnoir, UTM, meilleurs produits |
+| Tests | 46 tests Vitest + 6 E2E navigateur au vert ; migrations 002-004 appliquées |
+| Action requise | Nouveau scope `read_themes` (état de l'app embed) : redéployer la config Shopify (`shopify app deploy`) puis accepter la mise à jour dans l'admin |
+
 # Rapport d'avancement — 26/11/2026
 
 ## Livré
