@@ -1,9 +1,10 @@
 import type { SubmitPayload, SubmitResponse } from "../shared/api-types";
-import type { FieldElement, FormConfig, FormElement } from "../shared/form-schema";
-import type { DiscountCode, Downsell, PostPurchase, PublicOffer, QuantityOffer, ShippingRate, Upsell } from "../shared/offers-schema";
+import type { ButtonStyle, FieldElement, FormConfig, FormElement } from "../shared/form-schema";
+import { iconSvg } from "../shared/icons";
 import { appliesToProduct } from "../shared/offer-utils";
-import { computeQuote, findQuantityOffer, formatMoney, pct, toMinor, type CatalogVariant, type Quote } from "../shared/pricing";
-import { formCss } from "./styles";
+import type { Bundle, Downsell, PostPurchase, PublicOffer, QuantityOffer, ShippingRate, Upsell } from "../shared/offers-schema";
+import { computeQuote, findBundles, findQuantityOffer, formatMoney, pct, toMinor, type CatalogVariant, type Quote } from "../shared/pricing";
+import { buttonInlineStyle, formCss } from "./styles";
 
 export interface ProductData {
   id: string;
@@ -11,6 +12,17 @@ export interface ProductData {
   image: string | null;
   variants: { id: string; title: string; price: number; compareAtPrice: number | null; available: boolean; image: string | null }[];
   selectedVariantId: string;
+}
+
+export interface OtpTexts {
+  title: string;
+  description: string;
+  verifyButton: string;
+  resend: string;
+  changeNumber: string;
+  invalid: string;
+  newCode: string;
+  maxAttempts: string;
 }
 
 export interface RenderOptions {
@@ -25,28 +37,34 @@ export interface RenderOptions {
   mode: "live" | "preview";
   /** Aperçu admin : popup ouverte dans le conteneur, pas en plein écran. */
   previewOpen?: boolean;
-  turnstileSiteKey?: string;
+  /** Aperçu admin : affiche l'état « erreurs » pour visualiser les messages. */
+  previewErrors?: boolean;
+  otpTexts?: OtpTexts;
+  redirect?: { type: "message" | "order_status" | "url" | "whatsapp"; url: string; whatsappPhone?: string };
+  placesKey?: string;
   api?: {
     submit(p: SubmitPayload): Promise<SubmitResponse>;
     quote(p: Record<string, unknown>): Promise<{ ok: boolean; quote: Quote }>;
     partial(p: Record<string, unknown>): void;
-    track(event: "form_view" | "form_open" | "InitiateCheckout", data?: Record<string, unknown>): void;
+    track(event: "form_view" | "form_open" | "InitiateCheckout" | "AddPaymentInfo", data?: Record<string, unknown>): void;
     postPurchase(token: string, accept: boolean): Promise<{ ok: boolean; added?: boolean; total?: number }>;
     shop: string;
   };
   onEvent?: (name: string, data: Record<string, unknown>) => void;
 }
 
-const ICONS: Record<string, string> = {
-  user: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0"/>',
-  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
-  pin: '<path d="M12 21s-7-6.1-7-11a7 7 0 1 1 14 0c0 4.9-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
-  city: '<path d="M3 21h18M5 21V7l6-3v17M19 21V11l-8-3"/>',
-  mail: '<path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/>',
-  note: '<path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5"/>',
-  check: '<path d="M20 6 9 17l-5-5"/>',
+const DEFAULT_OTP: OtpTexts = {
+  title: "Vérifiez votre numéro de téléphone pour finaliser votre commande",
+  description: "Nous avons envoyé un code de vérification à votre numéro {phone}.",
+  verifyButton: "Vérifier",
+  resend: "Renvoyer",
+  changeNumber: "Changer de numéro",
+  invalid: "Le code que vous avez saisi est invalide.",
+  newCode: "Un nouveau code a été envoyé.",
+  maxAttempts: "Vous avez dépassé le nombre maximal de tentatives.",
 };
-const FIELD_ICON: Partial<Record<FieldElement["input"], string>> = {
+
+const FIELD_ICON: Partial<Record<FieldElement["input"], Parameters<typeof iconSvg>[0]>> = {
   first_name: "user",
   last_name: "user",
   full_name: "user",
@@ -56,24 +74,16 @@ const FIELD_ICON: Partial<Record<FieldElement["input"], string>> = {
   address: "pin",
   address2: "pin",
   city: "city",
-  province: "city",
-  zip: "pin",
+  province: "pin",
+  zip: "hash",
+  country: "pin",
+  company: "building",
   note: "note",
+  text: "note",
+  textarea: "note",
+  number: "hash",
+  date: "calendar",
 };
-
-function svg(name: string, cls = "kb-icon"): SVGElement {
-  const el = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  el.setAttribute("viewBox", "0 0 24 24");
-  el.setAttribute("fill", "none");
-  el.setAttribute("stroke", "currentColor");
-  el.setAttribute("stroke-width", "2");
-  el.setAttribute("stroke-linecap", "round");
-  el.setAttribute("stroke-linejoin", "round");
-  el.setAttribute("class", cls);
-  el.setAttribute("aria-hidden", "true");
-  el.innerHTML = ICONS[name] ?? "";
-  return el;
-}
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | null | undefined> = {}, ...children: (Node | string | null | undefined | false)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -84,6 +94,16 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
   }
   for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c);
   return el;
+}
+
+/** Icône SVG (constantes internes, jamais de contenu marchand). */
+function icon(name: Parameters<typeof iconSvg>[0], size = 18): HTMLElement | null {
+  const html = iconSvg(name, size);
+  if (!html) return null;
+  const span = document.createElement("span");
+  span.style.display = "inline-flex";
+  span.innerHTML = html;
+  return span;
 }
 
 function uuid(): string {
@@ -109,6 +129,7 @@ export class KbForm {
   private variantId: string;
   private quantity = 1;
   private tierId: string | null = null;
+  private bundleId: string | null = null;
   private upsellIds = new Set<string>();
   private downsellId: string | null = null;
   private shippingRateId: string | null = null;
@@ -126,29 +147,46 @@ export class KbForm {
   private downsellShown = false;
   private showDownsell = false;
   private icFired = false;
+  private paymentInfoFired = false;
   private viewTracked = false;
   private timers: number[] = [];
   private quoteSeq = 0;
   private captchaToken: string | null = null;
+  private buyButtonVisible = true;
 
   constructor(private host: HTMLElement, opts: RenderOptions) {
     this.o = opts;
     this.root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
     this.variantId = opts.product.selectedVariantId || opts.product.variants[0]?.id || "";
-    for (const el of opts.config.elements) {
-      if (el.type === "field" && el.defaultValue) this.values[el.key] = el.input === "checkbox" ? el.defaultValue === "true" : el.defaultValue;
+    this.applyDefaults();
+    if (opts.previewOpen) this.popupOpen = true;
+    if (opts.previewErrors) this.validate();
+    this.render();
+  }
+
+  private applyDefaults() {
+    for (const el of this.o.config.elements) {
+      if (el.type !== "field") continue;
+      if (["checkbox", "terms", "marketing_consent"].includes(el.input)) {
+        if (el.defaultValue === "true") this.values[el.key] = true;
+      } else if (el.defaultValue && this.values[el.key] === undefined) this.values[el.key] = el.defaultValue;
     }
     const q = this.quantityOffer();
     const pre = q?.tiers.find((t) => t.preselected) ?? null;
-    if (pre) this.tierId = pre.id;
+    if (pre && !this.tierId) this.tierId = pre.id;
+    const b = this.bundles().find((x) => (x.config as Bundle).preselected);
+    if (b && !this.bundleId && !pre) this.bundleId = b.id;
     for (const u of this.upsells()) if ((u.config as Upsell).preselected) this.upsellIds.add(u.id);
-    if (opts.previewOpen) this.popupOpen = true;
-    this.render();
   }
 
   update(opts: Partial<RenderOptions>): void {
     this.o = { ...this.o, ...opts };
     if (opts.product) this.variantId = opts.product.selectedVariantId || this.variantId;
+    if (opts.previewOpen !== undefined) this.popupOpen = opts.previewOpen;
+    if (opts.previewErrors !== undefined) {
+      if (opts.previewErrors) this.validate();
+      else this.errors = {};
+    }
     this.render();
   }
 
@@ -171,11 +209,19 @@ export class KbForm {
     this.root.replaceChildren();
   }
 
+  setCaptchaToken(t: string | null) {
+    this.captchaToken = t;
+  }
+
   // ---------- Données ----------
 
   private quantityOffer(): QuantityOffer | null {
     const o = findQuantityOffer(this.o.offers, this.o.product.id);
     return o ? (o.config as QuantityOffer) : null;
+  }
+
+  private bundles(): PublicOffer<"bundle">[] {
+    return findBundles(this.o.offers, this.o.product.id);
   }
 
   private upsells(): PublicOffer<"upsell">[] {
@@ -202,24 +248,29 @@ export class KbForm {
     for (const v of this.o.product.variants) {
       catalog.set(v.id, { variantId: v.id, productId: this.o.product.id, productTitle: this.o.product.title, title: v.title, price: v.price, compareAtPrice: v.compareAtPrice, available: v.available, image: v.image });
     }
-    const upsells = this.upsells().filter((u) => this.upsellIds.has(u.id));
-    for (const u of upsells) {
+    for (const u of this.upsells()) {
       const c = u.config as Upsell;
       catalog.set(c.variantId, { variantId: c.variantId, productId: c.productId, productTitle: c.productTitle || c.title, title: "", price: c.displayPrice ?? 0, compareAtPrice: null, available: true, image: c.imageUrl || null });
+    }
+    for (const b of this.bundles()) {
+      for (const it of (b.config as Bundle).items) {
+        if (!catalog.has(it.variantId)) catalog.set(it.variantId, { variantId: it.variantId, productId: it.productId, productTitle: it.title, title: "", price: it.displayPrice ?? 0, compareAtPrice: null, available: true, image: it.imageUrl || null });
+      }
     }
     const local = computeQuote(
       {
         productId: this.o.product.id,
         variantId: this.variantId,
         quantity: this.quantity,
-        tierId: this.tierId,
+        tierId: this.bundleId ? null : this.tierId,
+        bundleId: this.bundleId,
         upsellIds: [...this.upsellIds],
         downsellId: this.downsellId,
         shippingRateId: this.shippingRateId,
         discountCode: null,
         country: this.country(),
       },
-      { catalog, offers: this.o.offers, shippingRates: this.o.shippingRates, discountCodes: [] as DiscountCode[], allowOutOfStock: true },
+      { catalog, offers: this.o.offers, shippingRates: this.o.shippingRates, discountCodes: [], allowOutOfStock: true },
     );
     return this.serverQuote && this.discountCode ? this.serverQuote : local;
   }
@@ -228,24 +279,35 @@ export class KbForm {
     return formatMoney(minor, this.o.moneyFormat);
   }
 
+  private fill(text: string): string {
+    const q = this.quote();
+    const v = this.variant();
+    return text
+      .replace(/\{total\}/g, this.money(q.total))
+      .replace(/\{subtotal\}/g, this.money(q.subtotal))
+      .replace(/\{product\}/g, this.o.product.title)
+      .replace(/\{variant\}/g, v?.title ?? "")
+      .replace(/\{quantity\}/g, String(q.lines.reduce((s, l) => s + l.quantity, 0)));
+  }
+
   // ---------- Rendu ----------
 
   private render(): void {
     const { config } = this.o;
     const style = h("style", {}, formCss(config.design) + (config.customCss.enabled ? `\n/* CSS personnalisé */\n${config.customCss.css}` : ""));
-    const wrap = h("div", { class: `kb-root kb-tpl-${config.design.template}${this.o.previewOpen ? " kb-preview-popup" : ""}`, dir: config.design.direction, part: "root" });
-    const mode = config.settings.mode;
-    if (mode === "embedded") {
-      wrap.append(this.renderBody());
-    } else {
-      wrap.append(this.renderOpenButton());
+    const wrap = h("div", { class: `kb-wrap kb-lp-${config.design.labelPosition}${this.o.previewOpen ? " kb-preview-popup" : ""}`, dir: config.design.direction, part: "root" });
+    if (config.settings.mode === "embedded") wrap.append(this.renderBody());
+    else {
+      wrap.append(this.renderBuyButton());
       if (this.popupOpen) wrap.append(this.renderPopup());
     }
-    if (config.settings.stickyButton.enabled && this.o.mode === "live" && !this.popupOpen) wrap.append(this.renderSticky());
+    if (config.settings.stickyButton.enabled && this.o.mode === "live" && !this.popupOpen) {
+      const sticky = this.renderSticky();
+      if (sticky) wrap.append(sticky);
+    }
     if (this.showDownsell) wrap.append(this.renderDownsell());
     if (this.state === "post_purchase" && this.postPurchase) wrap.append(this.renderPostPurchase());
-    const captcha = h("slot", { name: "captcha" });
-    wrap.append(captcha);
+    wrap.append(h("slot", { name: "captcha" }));
     this.root.replaceChildren(style, wrap);
     this.trackView();
   }
@@ -256,28 +318,47 @@ export class KbForm {
     this.o.api?.track("form_view", {});
   }
 
-  private renderOpenButton(): HTMLElement {
+  private button(style: ButtonStyle, text: string, subtitle: string, attrs: Record<string, string | boolean | null> = {}, busy = false): HTMLButtonElement {
+    const anim = busy ? "none" : style.animation;
+    return h(
+      "button",
+      { type: "button", class: `kb-btn kb-anim-${anim}`, style: buttonInlineStyle(style), ...attrs },
+      h("span", { class: "kb-btn-main" }, busy ? h("span", { class: "kb-spinner" }) : icon(style.icon, Math.round(style.textSize * 1.1)), h("span", {}, text)),
+      subtitle && !busy ? h("small", {}, subtitle) : null,
+    );
+  }
+
+  private renderBuyButton(): HTMLElement {
     const s = this.o.config.settings;
-    const btn = h("button", { type: "button", class: `kb-btn kb-anim-${this.o.config.design.buttonAnimation}`, part: "open-button" }, h("span", {}, this.fill(s.openButtonText)), s.openButtonSubtext ? h("small", {}, this.fill(s.openButtonSubtext)) : null);
     const v = this.variant();
-    if (v && !v.available && this.o.config.settings.outOfStock === "disable") {
-      btn.setAttribute("disabled", "");
-      btn.querySelector("span")!.textContent = this.o.config.messages.outOfStock;
-    }
+    const out = Boolean(v && !v.available && s.outOfStock === "disable");
+    const btn = this.button(s.buyButton.style, out ? this.o.config.messages.soldOut : this.fill(s.buyButton.text), out ? "" : this.fill(s.buyButton.subtitle), { part: "buy-button", disabled: out });
     btn.addEventListener("click", () => this.open());
+    if (this.o.mode === "live" && typeof IntersectionObserver !== "undefined") {
+      new IntersectionObserver((e) => {
+        const vis = Boolean(e[0]?.isIntersecting);
+        if (vis !== this.buyButtonVisible) {
+          this.buyButtonVisible = vis;
+          const sticky = this.root.querySelector(".kb-sticky") as HTMLElement | null;
+          if (sticky && !this.o.config.settings.stickyButton.alwaysVisible) sticky.style.display = vis ? "none" : "";
+        }
+      }).observe(btn);
+    }
     return btn;
   }
 
-  private renderSticky(): HTMLElement {
+  private renderSticky(): HTMLElement | null {
     const st = this.o.config.settings.stickyButton;
-    const bar = h("div", { class: `kb-sticky${st.position === "top" ? " kb-top" : ""}${st.mobileOnly ? " kb-mobile-only" : ""}`, part: "sticky" });
-    const btn = h("button", { type: "button", class: `kb-btn kb-anim-${this.o.config.design.buttonAnimation}` }, this.fill(st.text));
+    const s = this.o.config.settings;
+    const bar = h("div", { class: `kb-sticky${st.position === "top" ? " kb-top" : ""}${st.desktop ? "" : " kb-mobile-only"}`, part: "sticky" });
+    const btn = this.button(s.buyButton.style, this.fill(st.text || s.buyButton.text), "");
     btn.addEventListener("click", () => {
-      if (this.o.config.settings.mode === "popup") this.open();
+      if (s.mode === "popup") this.open();
       else this.host.scrollIntoView({ behavior: "smooth", block: "start" });
     });
     bar.append(btn);
-    if (this.o.config.settings.mode === "embedded" && typeof IntersectionObserver !== "undefined") {
+    if (!st.alwaysVisible && this.buyButtonVisible && s.mode === "popup") bar.style.display = "none";
+    if (s.mode === "embedded" && !st.alwaysVisible && typeof IntersectionObserver !== "undefined") {
       new IntersectionObserver((e) => (bar.style.display = e[0]?.isIntersecting ? "none" : "")).observe(this.host);
     }
     return bar;
@@ -291,7 +372,7 @@ export class KbForm {
     overlay.addEventListener("click", (e) => {
       if (e.target === overlay) this.closePopup();
     });
-    modal.append(close, this.renderBody());
+    modal.append(h("div", { class: "kb-close-wrap" }, close), this.renderBody());
     overlay.append(modal);
     return overlay;
   }
@@ -308,12 +389,20 @@ export class KbForm {
     this.render();
   }
 
+  private dialog(...children: (Node | null)[]): HTMLElement {
+    const overlay = h("div", { class: "kb-overlay" });
+    const box = h("div", { class: "kb-modal kb-dialog" });
+    for (const c of children) if (c) box.append(c);
+    overlay.append(box);
+    return overlay;
+  }
+
   private renderDownsell(): HTMLElement {
     const ds = this.downsell()!;
     const c = ds.config as Downsell;
-    const overlay = h("div", { class: "kb-overlay" });
-    const box = h("div", { class: "kb-modal kb-downsell" }, h("h3", { class: "kb-heading" }, c.title), h("p", { class: "kb-text" }, c.text));
-    const accept = h("button", { type: "button", class: "kb-btn" }, c.acceptText);
+    const submit = this.o.config.elements.find((e) => e.type === "submit");
+    const style = submit && submit.type === "submit" ? submit.style : this.o.config.settings.buyButton.style;
+    const accept = this.button({ ...style, animation: "pulse" }, c.acceptText, "");
     const decline = h("button", { type: "button", class: "kb-btn kb-btn-sec" }, c.declineText);
     accept.addEventListener("click", () => {
       this.downsellId = ds.id;
@@ -325,26 +414,17 @@ export class KbForm {
       this.showDownsell = false;
       this.render();
     });
-    box.append(accept, decline);
-    overlay.append(box);
-    return overlay;
+    return this.dialog(icon("gift", 40), h("h3", { class: "kb-title" }, c.title), h("p", { class: "kb-text" }, c.text), accept, decline);
   }
 
   private renderPostPurchase(): HTMLElement {
     const { offer, token } = this.postPurchase!;
     const c = offer.config as PostPurchase;
-    const overlay = h("div", { class: "kb-overlay" });
     const price = c.displayPrice ?? 0;
     const discounted = c.discountType === "percentage" ? price - pct(price, c.value) : c.discountType === "fixed" ? Math.max(0, price - toMinor(c.value)) : price;
-    const box = h(
-      "div",
-      { class: "kb-modal kb-downsell" },
-      h("h3", { class: "kb-heading" }, c.title),
-      c.imageUrl ? h("img", { class: "kb-img", src: c.imageUrl, alt: c.productTitle, style: "max-width:180px" }) : null,
-      h("p", { class: "kb-text" }, c.description || c.productTitle),
-      price ? h("div", { class: "kb-price" }, this.money(discounted), discounted < price ? h("span", { class: "kb-compare" }, this.money(price)) : null) : null,
-    );
-    const accept = h("button", { type: "button", class: "kb-btn" }, c.acceptText);
+    const submit = this.o.config.elements.find((e) => e.type === "submit");
+    const style = submit && submit.type === "submit" ? submit.style : this.o.config.settings.buyButton.style;
+    const accept = this.button({ ...style, animation: "pulse" }, c.acceptText, "");
     const decline = h("button", { type: "button", class: "kb-btn kb-btn-sec" }, c.declineText);
     const finish = () => {
       this.state = "success";
@@ -353,22 +433,26 @@ export class KbForm {
     };
     accept.addEventListener("click", async () => {
       accept.setAttribute("disabled", "");
-      accept.replaceChildren(h("span", { class: "kb-spinner" }));
       if (this.o.api) await this.o.api.postPurchase(token, true).catch(() => null);
       finish();
     });
-    decline.addEventListener("click", async () => {
-      if (this.o.api) this.o.api.postPurchase(token, false).catch(() => null);
+    decline.addEventListener("click", () => {
+      if (this.o.api) void this.o.api.postPurchase(token, false).catch(() => null);
       finish();
     });
-    box.append(accept, decline);
-    overlay.append(box);
-    return overlay;
+    return this.dialog(
+      h("h3", { class: "kb-title" }, c.title),
+      c.imageUrl ? h("img", { class: "kb-img", src: c.imageUrl, alt: c.productTitle, style: "max-width:180px" }) : null,
+      h("p", { class: "kb-text" }, c.description || c.productTitle),
+      price ? h("div", { class: "kb-price" }, this.money(discounted), discounted < price ? h("span", { class: "kb-compare" }, this.money(price)) : null) : null,
+      accept,
+      decline,
+    );
   }
 
   private renderBody(): HTMLElement {
     if (this.state === "success" && this.success) return this.renderSuccess();
-    const form = h("form", { class: "kb-form", novalidate: true, part: "form" });
+    const form = h("form", { class: "kb-form", novalidate: true, part: "form", autocomplete: this.o.config.settings.disableAutocomplete ? "off" : "on" });
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       void this.submit();
@@ -389,8 +473,7 @@ export class KbForm {
         form.append(node);
       }
     }
-    const hp = h("div", { class: "kb-hp", "aria-hidden": "true" }, h("input", { type: "text", name: "company_website", tabindex: "-1", autocomplete: "off" }));
-    form.append(hp);
+    form.append(h("div", { class: "kb-hp", "aria-hidden": "true" }, h("input", { type: "text", name: "company_website", tabindex: "-1", autocomplete: "off" })));
     return form;
   }
 
@@ -415,17 +498,16 @@ export class KbForm {
     }
   }
 
-  private fill(text: string): string {
-    const q = this.quote();
-    return text.replace(/\{total\}/g, this.money(q.total)).replace(/\{subtotal\}/g, this.money(q.subtotal)).replace(/\{product\}/g, this.o.product.title);
+  private textStyle(el: { size: number; align: string; color: string | null; bold?: boolean; italic?: boolean }, extra = "") {
+    return `font-size:${el.size}px;text-align:${el.align};${el.color ? `color:${el.color};` : ""}font-weight:${el.bold ? 700 : 400};font-style:${el.italic ? "italic" : "normal"};${extra}`;
   }
 
   private renderElement(el: FormElement, quote: Quote): HTMLElement | null {
     switch (el.type) {
       case "heading":
-        return h("h3", { class: "kb-heading", style: `font-size:${el.size}px;text-align:${el.align};${el.color ? `color:${el.color}` : ""}` }, this.fill(el.text));
+        return h("h3", { class: "kb-title", style: this.textStyle(el) }, this.fill(el.text));
       case "text":
-        return h("p", { class: "kb-text", style: `font-size:${el.size}px;text-align:${el.align};${el.color ? `color:${el.color};` : ""}${el.background ? `background:${el.background};padding:8px;border-radius:8px` : ""}` }, this.fill(el.text));
+        return h("p", { class: "kb-text", style: this.textStyle(el, el.background ? `background:${el.background};padding:8px;border-radius:8px;` : "") }, this.fill(el.text));
       case "image":
         return el.url ? h("img", { class: "kb-img", src: el.url, alt: el.alt, loading: "lazy", style: `max-width:min(100%,${el.maxWidth}px)` }) : null;
       case "divider":
@@ -436,8 +518,6 @@ export class KbForm {
         return this.renderCountdown(el);
       case "cart":
         return this.renderCart(el, quote);
-      case "quantity_offers":
-        return this.renderTiers(el.title);
       case "upsells":
         return this.renderUpsells(el.title);
       case "shipping":
@@ -449,13 +529,33 @@ export class KbForm {
       case "submit": {
         const busy = this.state === "submitting";
         const v = this.variant();
-        const out = v && !v.available && this.o.config.settings.outOfStock === "disable";
-        const btn = h(
-          "button",
-          { type: "submit", class: `kb-btn kb-anim-${busy ? "none" : this.o.config.design.buttonAnimation}`, disabled: busy || out, part: "submit" },
-          busy ? h("span", {}, h("span", { class: "kb-spinner" }), " ", this.o.config.messages.submitting) : h("span", {}, out ? this.o.config.messages.outOfStock : this.fill(el.text)),
-          !busy && el.subtext ? h("small", {}, this.fill(el.subtext)) : null,
-        );
+        const out = Boolean(v && !v.available && this.o.config.settings.outOfStock === "disable" && !this.bundleId);
+        const btn = this.button(el.style, busy ? this.o.config.messages.submitting : out ? this.o.config.messages.soldOut : this.fill(el.text), out ? "" : this.fill(el.subtext), { type: "submit", disabled: busy || out, part: "submit" }, busy);
+        return btn;
+      }
+      case "whatsapp_button": {
+        const btn = this.button(el.style, this.fill(el.text), "");
+        btn.addEventListener("click", () => {
+          const msg = encodeURIComponent(this.fill(el.message));
+          const phone = el.phone.replace(/\D/g, "");
+          if (this.o.mode === "live") window.open(`https://wa.me/${phone}?text=${msg}`, "_blank", "noopener");
+        });
+        return btn;
+      }
+      case "link_button": {
+        const btn = this.button(el.style, this.fill(el.text), "");
+        btn.addEventListener("click", () => {
+          if (this.o.mode === "live" && el.url) window.open(el.url, el.newTab ? "_blank" : "_self", "noopener");
+        });
+        return btn;
+      }
+      case "checkout_button": {
+        const btn = this.button(el.style, this.fill(el.text), "");
+        btn.addEventListener("click", () => {
+          if (this.o.mode !== "live") return;
+          const lines = this.quote().lines.map((l) => `${l.variantId}:${l.quantity}`).join(",");
+          window.location.href = `/cart/${lines}`;
+        });
         return btn;
       }
       case "field":
@@ -474,14 +574,10 @@ export class KbForm {
       /* stockage indisponible */
     }
     const total = el.minutes * 60_000;
-    const remaining = () => {
-      let left = total - ((Date.now() - start) % (el.onEnd === "restart" ? total : Number.MAX_SAFE_INTEGER));
-      if (el.onEnd === "hide") left = total - (Date.now() - start);
-      return left;
-    };
+    const remaining = () => (el.onEnd === "hide" ? total - (Date.now() - start) : total - ((Date.now() - start) % total));
     if (remaining() <= 0) return null;
     const b = h("b");
-    const box = h("div", { class: "kb-countdown", style: `${el.background ? `background:${el.background};` : ""}${el.color ? `color:${el.color}` : ""}` }, h("span", {}, el.text), b);
+    const box = h("div", { class: "kb-countdown", style: `${el.background ? `background:${el.background};` : ""}${el.color ? `color:${el.color}` : ""}` }, icon("calendar"), h("span", {}, el.text), b);
     const tick = () => {
       const left = Math.max(0, remaining());
       const m = Math.floor(left / 60000);
@@ -494,27 +590,35 @@ export class KbForm {
     return box;
   }
 
+  /** Bloc « Contenu du panier / Offres / Packs » : produit, variante, quantité puis offres. */
   private renderCart(el: Extract<FormElement, { type: "cart" }>, quote: Quote): HTMLElement {
     const v = this.variant();
     const p = this.o.product;
     const q = this.quantityOffer();
-    const hideQty = (q && q.hideQuantitySelector) || !el.showQuantity;
-    const info = h("div", { class: "kb-cart-info" }, h("div", { class: "kb-cart-title" }, p.title));
-    if (el.showVariantSelector && p.variants.length > 1) {
+    const bundles = this.bundles();
+    const box = h("div", { class: "kb-cart", part: "cart" });
+    const main = quote.lines.find((l) => l.kind === "main");
+    const info = h("div", { class: "kb-product-info" }, h("div", { class: "kb-product-title" }, p.title), p.variants.length > 1 && !el.showVariantSelector ? h("div", { class: "kb-product-variant" }, v?.title ?? "") : null);
+    const priceBox = el.showPrice && v ? h("div", { class: "kb-price" }, this.money(v.price), v.compareAtPrice && v.compareAtPrice > v.price ? h("span", { class: "kb-compare" }, this.money(v.compareAtPrice)) : null) : null;
+    const img = v?.image || p.image;
+    box.append(h("div", { class: "kb-product" }, el.showImage ? (img ? h("img", { src: img, alt: p.title, loading: "lazy" }) : h("div", { class: "kb-ph" })) : null, info, priceBox));
+    const controls = h("div", { class: "kb-cart-row" });
+    if (el.showVariantSelector && p.variants.length > 1 && !this.bundleId) {
       const sel = h("select", { class: "kb-select", "aria-label": "Variante" });
-      for (const vv of p.variants) sel.append(h("option", { value: vv.id, selected: vv.id === this.variantId, disabled: !vv.available && this.o.config.settings.outOfStock !== "allow" }, vv.title + (vv.available ? "" : ` — ${this.o.config.messages.outOfStock}`)));
+      for (const vv of p.variants) {
+        if (!vv.available && this.o.config.settings.outOfStock === "hide") continue;
+        sel.append(h("option", { value: vv.id, selected: vv.id === this.variantId, disabled: !vv.available && this.o.config.settings.outOfStock !== "allow" }, vv.title + (vv.available ? "" : ` — ${this.o.config.messages.soldOut}`)));
+      }
       sel.addEventListener("change", () => {
         this.variantId = sel.value;
         this.serverQuote = null;
         this.o.onEvent?.("variant_change", { variantId: sel.value });
         this.render();
       });
-      info.append(sel);
+      controls.append(sel);
     }
-    const line = quote.lines.find((l) => l.kind === "main");
-    if (el.showPrice && v) info.append(h("div", { class: "kb-price" }, this.money(v.price), v.compareAtPrice && v.compareAtPrice > v.price ? h("span", { class: "kb-compare" }, this.money(v.compareAtPrice)) : null));
-    const row = h("div", { class: "kb-cart", part: "cart" }, el.showImage && (v?.image || p.image) ? h("img", { src: v?.image || p.image || "", alt: p.title, loading: "lazy" }) : null, info);
-    if (!hideQty && !this.tierId) {
+    const hideQty = (q && q.hideQuantitySelector) || !el.showQuantity || this.tierId || this.bundleId;
+    if (!hideQty) {
       const qty = h("div", { class: "kb-qty" });
       const minus = h("button", { type: "button", "aria-label": "Diminuer" }, "−");
       const plus = h("button", { type: "button", "aria-label": "Augmenter" }, "+");
@@ -526,53 +630,78 @@ export class KbForm {
         this.quantity = Math.min(el.maxQuantity, this.quantity + 1);
         this.render();
       });
-      qty.append(minus, h("span", {}, String(line?.quantity ?? this.quantity)), plus);
-      row.append(qty);
+      qty.append(minus, h("span", {}, String(main?.quantity ?? this.quantity)), plus);
+      controls.append(qty);
     }
-    return row;
-  }
+    if (controls.childNodes.length) box.append(controls);
 
-  private renderTiers(title: string): HTMLElement | null {
-    const q = this.quantityOffer();
-    const v = this.variant();
-    if (!q || !v) return null;
-    const box = h("div", { part: "offers" }, title ? h("p", { class: "kb-section-title" }, title) : null);
-    const list = h("div", { class: `kb-offers${q.style === "cards" ? " kb-cards" : ""}`, style: `--kb-tier-accent:${q.accentColor}`, role: "radiogroup" });
-    for (const t of q.tiers) {
-      const gross = v.price * t.quantity;
-      const net =
-        t.discountType === "percentage" ? gross - pct(gross, t.value) : t.discountType === "fixed" ? Math.max(0, gross - toMinor(t.value)) : t.discountType === "fixed_price" ? Math.min(gross, toMinor(t.value)) : gross;
-      const on = this.tierId === t.id;
-      const input = h("input", { type: "radio", name: "kb-tier", checked: on, value: t.id });
-      const label = h(
-        "label",
-        { class: `kb-tier${on ? " kb-on" : ""}` },
-        input,
-        t.imageUrl ? h("img", { src: t.imageUrl, alt: "" }) : null,
-        h("span", { class: "kb-tier-main" }, h("b", {}, t.title || `${t.quantity} ×`), t.subtitle ? h("span", { class: "kb-tier-sub" }, t.subtitle) : null),
-        h("span", { class: "kb-price" }, this.money(net), net < gross ? h("span", { class: "kb-compare" }, this.money(gross)) : null),
-        t.badge ? h("span", { class: "kb-badge" }, t.badge) : null,
-      );
-      input.addEventListener("change", () => {
-        this.tierId = t.id;
-        this.serverQuote = null;
-        this.render();
-      });
-      list.append(label);
+    if ((q && v) || bundles.length) {
+      if (el.offersTitle) box.append(h("p", { class: "kb-section-title" }, el.offersTitle));
+      const list = h("div", { class: "kb-options", role: "radiogroup", style: q ? `--kb-accent:${q.accentColor}` : null });
+      if (q && v) {
+        for (const t of q.tiers) {
+          const gross = v.price * t.quantity;
+          const net = t.discountType === "percentage" ? gross - pct(gross, t.value) : t.discountType === "fixed" ? Math.max(0, gross - toMinor(t.value)) : t.discountType === "fixed_price" ? Math.min(gross, toMinor(t.value)) : gross;
+          const on = !this.bundleId && this.tierId === t.id;
+          const input = h("input", { type: "radio", name: "kb-offer", checked: on });
+          input.addEventListener("change", () => {
+            this.tierId = t.id;
+            this.bundleId = null;
+            this.serverQuote = null;
+            this.render();
+          });
+          list.append(
+            h(
+              "label",
+              { class: `kb-option${on ? " kb-on" : ""}` },
+              input,
+              t.imageUrl ? h("img", { src: t.imageUrl, alt: "" }) : null,
+              h("span", { class: "kb-option-main" }, h("b", {}, t.title || `${t.quantity} ×`), t.subtitle ? h("span", { class: "kb-sub" }, t.subtitle) : null),
+              h("span", { class: "kb-price" }, this.money(net), net < gross ? h("span", { class: "kb-compare" }, this.money(gross)) : null),
+              t.badge ? h("span", { class: "kb-badge" }, t.badge) : null,
+            ),
+          );
+        }
+      }
+      for (const b of bundles) {
+        const c = b.config as Bundle;
+        const gross = c.items.reduce((s, it) => s + (it.displayPrice ?? 0) * it.quantity, 0);
+        const net = c.discountType === "percentage" ? gross - pct(gross, c.value) : c.discountType === "fixed" ? Math.max(0, gross - toMinor(c.value)) : c.discountType === "fixed_price" ? Math.min(gross, toMinor(c.value)) : gross;
+        const on = this.bundleId === b.id;
+        const input = h("input", { type: "radio", name: "kb-offer", checked: on });
+        input.addEventListener("change", () => {
+          this.bundleId = b.id;
+          this.tierId = null;
+          this.serverQuote = null;
+          this.render();
+        });
+        list.append(
+          h(
+            "label",
+            { class: `kb-option${on ? " kb-on" : ""}` },
+            input,
+            c.imageUrl || c.items[0]?.imageUrl ? h("img", { src: c.imageUrl || c.items[0]!.imageUrl, alt: "" }) : null,
+            h("span", { class: "kb-option-main" }, h("b", {}, c.title), h("span", { class: "kb-sub" }, c.subtitle || c.items.map((it) => `${it.quantity} × ${it.title}`).join(" + "))),
+            gross ? h("span", { class: "kb-price" }, this.money(net), net < gross ? h("span", { class: "kb-compare" }, this.money(gross)) : null) : null,
+            c.badge ? h("span", { class: "kb-badge" }, c.badge) : null,
+          ),
+        );
+      }
+      box.append(list);
     }
-    box.append(list);
     return box;
   }
 
   private renderUpsells(title: string): HTMLElement | null {
     const ups = this.upsells();
     if (!ups.length) return null;
-    const box = h("div", { class: "kb-offers", part: "upsells" }, title ? h("p", { class: "kb-section-title" }, title) : null);
+    const box = h("div", { class: "kb-options", part: "upsells" }, title ? h("p", { class: "kb-section-title" }, title) : null);
     for (const u of ups) {
       const c = u.config as Upsell;
       const price = c.displayPrice ?? 0;
       const net = c.discountType === "percentage" ? price - pct(price, c.value) : c.discountType === "fixed" ? Math.max(0, price - toMinor(c.value)) : price;
-      const cb = h("input", { type: "checkbox", checked: this.upsellIds.has(u.id) });
+      const on = this.upsellIds.has(u.id);
+      const cb = h("input", { type: "checkbox", checked: on });
       cb.addEventListener("change", () => {
         if (cb.checked) this.upsellIds.add(u.id);
         else this.upsellIds.delete(u.id);
@@ -582,11 +711,11 @@ export class KbForm {
       box.append(
         h(
           "label",
-          { class: "kb-upsell" },
+          { class: `kb-option${on ? " kb-on" : ""}`, style: "border-style:dashed" },
           cb,
           c.imageUrl ? h("img", { src: c.imageUrl, alt: "" }) : null,
-          h("span", { class: "kb-tier-main" }, h("b", {}, c.title), c.description ? h("span", { class: "kb-tier-sub" }, c.description) : null),
-          price ? h("span", { class: "kb-price" }, this.money(net), net < price ? h("span", { class: "kb-compare" }, this.money(price)) : null) : null,
+          h("span", { class: "kb-option-main" }, h("b", {}, c.title), c.description ? h("span", { class: "kb-sub" }, c.description) : null),
+          price ? h("span", { class: "kb-price" }, `+ ${this.money(net)}`, net < price ? h("span", { class: "kb-compare" }, this.money(price)) : null) : null,
         ),
       );
     }
@@ -595,8 +724,8 @@ export class KbForm {
 
   private renderShipping(title: string, quote: Quote): HTMLElement | null {
     if (!quote.shippingOptions.length) return null;
-    const box = h("div", { part: "shipping" }, title ? h("p", { class: "kb-section-title" }, title) : null);
-    const list = h("div", { class: "kb-offers", role: "radiogroup" });
+    const box = h("div", { class: "kb-field", part: "shipping" }, title ? h("p", { class: "kb-section-title" }, title) : null);
+    const list = h("div", { class: "kb-ship", role: "radiogroup" });
     const current = quote.shipping?.id;
     for (const opt of quote.shippingOptions) {
       const input = h("input", { type: "radio", name: "kb-ship", checked: opt.id === current });
@@ -608,9 +737,9 @@ export class KbForm {
       list.append(
         h(
           "label",
-          { class: `kb-tier${opt.id === current ? " kb-on" : ""}` },
+          {},
           input,
-          h("span", { class: "kb-tier-main" }, h("b", {}, opt.name), opt.description ? h("span", { class: "kb-tier-sub" }, opt.description) : null),
+          h("span", { class: "kb-option-main" }, h("span", {}, opt.name), opt.description ? h("span", { class: "kb-sub" }, opt.description) : null),
           h("span", { class: "kb-price" }, opt.price === 0 ? this.freeLabel() : this.money(opt.price)),
         ),
       );
@@ -621,7 +750,7 @@ export class KbForm {
 
   private freeLabel() {
     const s = this.o.config.elements.find((e) => e.type === "summary");
-    return s && s.type === "summary" ? s.freeLabel : "Gratuite";
+    return s && s.type === "summary" ? s.freeLabel : "Gratuit";
   }
 
   private renderSummary(el: Extract<FormElement, { type: "summary" }>, q: Quote): HTMLElement {
@@ -635,9 +764,9 @@ export class KbForm {
 
   private renderDiscount(el: Extract<FormElement, { type: "discount_code" }>): HTMLElement {
     const input = h("input", { class: "kb-input", type: "text", placeholder: el.placeholder, value: this.discountCode ?? "", "aria-label": el.label, autocomplete: "off" });
-    const btn = h("button", { type: "button", class: "kb-btn kb-btn-sec", style: "width:auto" }, el.buttonText);
+    const btn = h("button", { type: "button", class: "kb-btn kb-btn-sec", style: "width:auto;padding:0 16px" }, el.buttonText);
     btn.addEventListener("click", () => void this.applyDiscount(input.value.trim()));
-    const box = h("div", {}, el.label ? h("label", { class: "kb-label" }, el.label) : null, h("div", { class: "kb-discount" }, input, btn));
+    const box = h("div", { class: "kb-field kb-has-label" }, el.label ? h("label", { class: "kb-label" }, el.label) : null, h("div", { class: "kb-discount" }, h("div", { class: "kb-control", style: "flex:1" }, h("span", { class: "kb-addon" }, icon("tag")), input), btn));
     if (this.discountMsg) box.append(h("div", { class: "kb-err", style: this.discountMsg.ok ? "color:#15803d" : null }, this.discountMsg.text));
     return box;
   }
@@ -667,7 +796,8 @@ export class KbForm {
       productId: this.o.product.id,
       variantId: this.variantId,
       quantity: this.quantity,
-      tierId: this.tierId,
+      tierId: this.bundleId ? null : this.tierId,
+      bundleId: this.bundleId,
       upsellIds: [...this.upsellIds],
       downsellId: this.downsellId,
       shippingRateId: this.shippingRateId,
@@ -678,11 +808,12 @@ export class KbForm {
 
   private renderField(f: FieldElement): HTMLElement {
     const id = `kb-${f.key}`;
-    const wrap = h("div", { class: `kb-field${this.errors[f.key] ? " kb-invalid" : ""}`, part: `field field-${f.key}` });
-    const showLabel = this.o.config.design.showLabels && f.label && !["checkbox", "terms", "marketing_consent"].includes(f.input);
+    const isCheck = ["checkbox", "terms", "marketing_consent"].includes(f.input);
+    const showLabel = !f.hideLabel && Boolean(f.label) && !isCheck;
+    const wrap = h("div", { class: `kb-field${showLabel ? " kb-has-label" : ""}${this.errors[f.key] ? " kb-invalid" : ""}`, part: `field field-${f.key}` });
     if (showLabel) wrap.append(h("label", { class: "kb-label", for: id }, f.label, f.required ? h("span", { class: "kb-req" }, " *") : null));
     const val = this.values[f.key];
-    const ac = this.o.config.settings.autocomplete;
+    const ac = !this.o.config.settings.disableAutocomplete;
     const autocomplete: Partial<Record<FieldElement["input"], string>> = {
       first_name: "given-name",
       last_name: "family-name",
@@ -695,6 +826,7 @@ export class KbForm {
       province: "address-level1",
       zip: "postal-code",
       country: "country",
+      company: "organization",
     };
     const set = (v: string | boolean | string[]) => {
       this.values[f.key] = v;
@@ -707,6 +839,11 @@ export class KbForm {
     const rerenderIfConditional = () => {
       if (this.o.config.elements.some((e) => e.condition?.fieldKey === f.key)) this.render();
     };
+    const addon = (): HTMLElement | null => {
+      const ic = f.icon ? icon(f.iconName ?? FIELD_ICON[f.input] ?? null) : null;
+      if (!ic && !f.prefix) return null;
+      return h("span", { class: "kb-addon" }, ic, f.prefix || null);
+    };
     let control: HTMLElement;
     switch (f.input) {
       case "textarea":
@@ -715,7 +852,7 @@ export class KbForm {
         ta.value = typeof val === "string" ? val : "";
         ta.addEventListener("input", () => set(ta.value));
         ta.addEventListener("change", rerenderIfConditional);
-        control = ta;
+        control = h("div", { class: "kb-control" }, addon(), ta);
         break;
       }
       case "select":
@@ -731,7 +868,7 @@ export class KbForm {
           this.serverQuote = null;
           this.render();
         });
-        control = sel;
+        control = h("div", { class: "kb-control" }, addon(), sel);
         break;
       }
       case "radio": {
@@ -742,7 +879,7 @@ export class KbForm {
             set(o);
             rerenderIfConditional();
           });
-          box.append(h("label", { class: "kb-choice" }, r, o));
+          box.append(h("label", { class: "kb-choice" }, r, h("span", {}, o)));
         }
         control = box;
         break;
@@ -759,7 +896,7 @@ export class KbForm {
             set([...cur]);
             rerenderIfConditional();
           });
-          box.append(h("label", { class: "kb-choice" }, cb, o));
+          box.append(h("label", { class: "kb-choice" }, cb, h("span", {}, o)));
         }
         control = box;
         break;
@@ -772,7 +909,9 @@ export class KbForm {
           set(cb.checked);
           rerenderIfConditional();
         });
-        control = h("label", { class: "kb-choice" }, cb, h("span", {}, f.label || f.placeholder, f.required ? h("span", { class: "kb-req" }, " *") : null));
+        const txt = f.text || f.label;
+        const content = f.linkUrl ? h("a", { href: f.linkUrl, target: "_blank", rel: "noopener" }, txt) : h("span", {}, txt);
+        control = h("label", { class: "kb-choice" }, cb, h("span", {}, content, f.required ? h("span", { class: "kb-req" }, " *") : null));
         break;
       }
       default: {
@@ -790,43 +929,120 @@ export class KbForm {
           dir: type === "tel" ? "ltr" : null,
         });
         input.value = typeof val === "string" ? val : "";
-        input.addEventListener("input", () => set(input.value));
+        input.addEventListener("input", () => {
+          set(input.value);
+          if (f.input === "address" && this.o.placesKey) this.suggestAddress(input, wrap);
+        });
         input.addEventListener("change", () => {
           rerenderIfConditional();
           if (f.input === "phone" || f.input === "email") this.savePartial();
+          if (!this.paymentInfoFired) {
+            this.paymentInfoFired = true;
+            this.o.onEvent?.("AddPaymentInfo", {});
+          }
         });
-        control = input;
+        control = h("div", { class: "kb-control" }, addon(), input);
+        if (f.input === "address" && this.o.placesKey) control = h("div", { class: "kb-suggest" }, control);
       }
     }
-    const icon = f.icon ? FIELD_ICON[f.input] : undefined;
-    if (icon && control.tagName !== "DIV" && control.tagName !== "LABEL") {
-      wrap.append(h("div", { class: "kb-control kb-has-icon" }, svg(icon), control));
-    } else wrap.append(control);
+    wrap.append(control);
     if (this.errors[f.key]) wrap.append(h("div", { class: "kb-err", role: "alert" }, this.errors[f.key]!));
     return wrap;
   }
 
+  // ---------- Autocomplétion d'adresse (facultative, clé API du marchand) ----------
+
+  private suggestTimer: number | undefined;
+  private suggestAddress(input: HTMLInputElement, wrap: HTMLElement) {
+    clearTimeout(this.suggestTimer);
+    const q = input.value.trim();
+    const host = wrap.querySelector(".kb-suggest");
+    host?.querySelector("ul")?.remove();
+    if (q.length < 3 || !host) return;
+    this.suggestTimer = window.setTimeout(async () => {
+      try {
+        const res = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Goog-Api-Key": this.o.placesKey! },
+          body: JSON.stringify({ input: q, includedRegionCodes: this.o.config.settings.countries.slice(0, 15).map((c) => c.toLowerCase()), languageCode: "fr" }),
+        });
+        const json = (await res.json()) as { suggestions?: { placePrediction?: { text?: { text?: string } } }[] };
+        const items = (json.suggestions ?? []).map((s) => s.placePrediction?.text?.text).filter(Boolean).slice(0, 5) as string[];
+        host.querySelector("ul")?.remove();
+        if (!items.length) return;
+        const ul = h("ul", { role: "listbox" });
+        for (const it of items) {
+          const li = h("li", { role: "option" }, it);
+          li.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            input.value = it;
+            input.dispatchEvent(new Event("input"));
+            ul.remove();
+          });
+          ul.append(li);
+        }
+        host.append(ul);
+      } catch {
+        /* saisie libre conservée */
+      }
+    }, 350);
+  }
+
   private renderOtp(): HTMLElement {
-    const m = this.o.config.messages;
-    const input = h("input", { class: "kb-input", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "8", "aria-label": m.otpText });
-    const btn = h("button", { type: "submit", class: "kb-btn" }, this.state === "submitting" ? h("span", { class: "kb-spinner" }) : "OK");
-    const box = h(
+    const t = this.o.otpTexts ?? DEFAULT_OTP;
+    const boxes = h("div", { class: "kb-otp-boxes" });
+    const inputs: HTMLInputElement[] = [];
+    for (let i = 0; i < 4; i++) {
+      const inp = h("input", { inputmode: "numeric", maxlength: "1", autocomplete: i === 0 ? "one-time-code" : "off", "aria-label": `Chiffre ${i + 1}` });
+      inp.addEventListener("input", () => {
+        inp.value = inp.value.replace(/\D/g, "").slice(-1);
+        if (inp.value && inputs[i + 1]) inputs[i + 1]!.focus();
+        this.values.__otp = inputs.map((x) => x.value).join("");
+      });
+      inp.addEventListener("paste", (e) => {
+        const txt = (e.clipboardData?.getData("text") ?? "").replace(/\D/g, "");
+        if (txt.length > 1) {
+          e.preventDefault();
+          txt.split("").slice(0, 4).forEach((d, j) => inputs[j] && (inputs[j]!.value = d));
+          this.values.__otp = txt.slice(0, 8);
+        }
+      });
+      inputs.push(inp);
+      boxes.append(inp);
+    }
+    const submit = this.o.config.elements.find((e) => e.type === "submit");
+    const style = submit && submit.type === "submit" ? { ...submit.style, background: "#2563eb", gradientTo: null, animation: "none" as const, icon: "check" as const, uppercase: false, italic: false } : this.o.config.settings.buyButton.style;
+    const verify = this.button(style, t.verifyButton, "", { type: "submit" }, this.state === "submitting");
+    const resend = h("button", { type: "button", class: "kb-link" }, t.resend);
+    resend.addEventListener("click", () => {
+      this.otp = null;
+      this.values.__otp = "";
+      this.state = "form";
+      void this.submit();
+    });
+    const change = h("button", { type: "button", class: "kb-link" }, t.changeNumber);
+    change.addEventListener("click", () => {
+      this.state = "form";
+      this.otp = null;
+      this.render();
+    });
+    return h(
       "div",
       { class: "kb-otp" },
-      h("h3", { class: "kb-heading" }, m.otpTitle),
-      h("p", { class: "kb-text" }, `${this.otp!.message} (${this.otp!.phoneMasked})`),
+      h("div", { class: "kb-check" }, icon("check", 28)),
+      h("h3", { class: "kb-title" }, t.title),
+      h("p", { class: "kb-text" }, t.description.replace(/\{phone\}/g, this.otp!.phoneMasked)),
       this.alert ? h("div", { class: "kb-alert" }, this.alert) : null,
-      input,
-      btn,
+      boxes,
+      verify,
+      h("div", {}, resend, " · ", change),
     );
-    input.addEventListener("input", () => (this.values.__otp = input.value.replace(/\D/g, "")));
-    return box;
   }
 
   private renderSuccess(): HTMLElement {
     const m = this.o.config.messages;
     const text = m.successText.replace(/\{order_name\}/g, this.success?.orderName ?? "");
-    return h("div", { class: "kb-form" }, h("div", { class: "kb-success", role: "status" }, svg("check", ""), h("h3", {}, m.successTitle), h("p", { class: "kb-text" }, text)));
+    return h("div", { class: "kb-form" }, h("div", { class: "kb-success", role: "status" }, icon("check", 56), h("h3", {}, m.successTitle), h("p", { class: "kb-text" }, text)));
   }
 
   // ---------- Envoi ----------
@@ -851,8 +1067,7 @@ export class KbForm {
         if (el.required) this.errors[el.key] = msg(m.required);
         continue;
       }
-      if (el.minLength && s.length < el.minLength) this.errors[el.key] = msg(m.tooShort);
-      if (el.maxLength && s.length > el.maxLength) this.errors[el.key] = msg(m.tooLong);
+      if ((el.minLength && s.length < el.minLength) || (el.maxLength && s.length > el.maxLength)) this.errors[el.key] = msg(m.invalid);
       if ((el.input === "phone" || el.input === "phone_secondary") && s.replace(/\D/g, "").length < 8) this.errors[el.key] = msg(m.invalidPhone);
       if (el.input === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) this.errors[el.key] = msg(m.invalidEmail);
     }
@@ -881,13 +1096,19 @@ export class KbForm {
   private fieldValues(): Values {
     const out: Values = {};
     for (const el of this.o.config.elements) {
-      if (el.type === "field" && this.visible(el) && this.values[el.key] !== undefined) out[el.key] = this.values[el.key]!;
+      if (el.type === "field" && this.visible(el) && this.values[el.key] !== undefined) {
+        const v = this.values[el.key]!;
+        out[el.key] = typeof v === "string" && el.prefix && !v.startsWith(el.prefix) && el.input !== "phone" && el.input !== "phone_secondary" ? `${el.prefix} ${v}` : v;
+      }
+    }
+    // Préfixe d'indicatif sur le téléphone (ex. +225) : ajouté si le client ne l'a pas saisi.
+    for (const el of this.o.config.elements) {
+      if (el.type === "field" && (el.input === "phone" || el.input === "phone_secondary") && el.prefix && typeof out[el.key] === "string") {
+        const v = (out[el.key] as string).trim();
+        if (!v.startsWith("+") && !v.startsWith("00")) out[el.key] = `${el.prefix}${v}`;
+      }
     }
     return out;
-  }
-
-  setCaptchaToken(t: string | null) {
-    this.captchaToken = t;
   }
 
   private async submit(): Promise<void> {
@@ -917,7 +1138,8 @@ export class KbForm {
       productId: this.o.product.id,
       variantId: this.variantId,
       quantity: this.quantity,
-      tierId: this.tierId,
+      tierId: this.bundleId ? null : this.tierId,
+      bundleId: this.bundleId,
       upsellIds: [...this.upsellIds],
       downsellId: this.downsellId,
       shippingRateId: this.shippingRateId ?? this.quote().shipping?.id ?? null,
@@ -938,7 +1160,7 @@ export class KbForm {
       } catch {
         res = null;
       }
-      // « processing » (traitement en cours ou réseau incertain) : on renvoie la même soumission, sans risque de doublon.
+      // « processing » (traitement en cours ou réseau incertain) : même soumission renvoyée, sans risque de doublon.
       if (res && !(res.ok && res.status === "processing")) break;
       await new Promise((r) => setTimeout(r, res && res.ok && res.status === "processing" ? res.retryAfterMs : 1500 * (attempt + 1)));
     }
@@ -952,7 +1174,7 @@ export class KbForm {
       this.success = { orderName: res.orderName, statusUrl: res.orderStatusUrl };
       for (const e of res.events) this.o.onEvent?.("submit", e as unknown as Record<string, unknown>);
       const pp = res.postPurchase;
-      if (pp) {
+      if (pp && this.o.config.settings.postPurchasePopup) {
         const found = this.o.offers.find((o) => o.id === pp.offerId && o.type === "post_purchase") as PublicOffer<"post_purchase"> | undefined;
         if (found) {
           this.postPurchase = { offer: found, token: pp.token };
@@ -981,10 +1203,15 @@ export class KbForm {
   }
 
   private afterSuccess() {
-    const r = this.o.config.settings.redirect;
+    const r = this.o.redirect;
     this.render();
+    if (!r || this.o.mode !== "live") return;
     if (r.type === "order_status" && this.success?.statusUrl) window.setTimeout(() => (window.location.href = this.success!.statusUrl!), 1200);
     else if (r.type === "url" && r.url) window.setTimeout(() => (window.location.href = r.url), 1200);
+    else if (r.type === "whatsapp" && r.whatsappPhone) {
+      const text = encodeURIComponent(`Bonjour, je viens de passer la commande ${this.success?.orderName ?? ""}.`);
+      window.setTimeout(() => (window.location.href = `https://wa.me/${r.whatsappPhone!.replace(/\D/g, "")}?text=${text}`), 1200);
+    }
   }
 
   private reset() {

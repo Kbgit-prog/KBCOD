@@ -11,7 +11,7 @@ import { loadVariants } from "../services/catalog";
 import { activeOffers, buildStorefrontConfig, getForm } from "../services/forms";
 import { normalizeEmail, normalizePhone } from "../services/fraud";
 import { buildUserData, postToMeta, stageEventName, type PixelRow } from "../services/meta";
-import { acceptPostPurchase, declinePostPurchase, handleSubmit } from "../services/orders";
+import { acceptPostPurchase, declinePostPurchase, handleSubmit, offerVariantIds } from "../services/orders";
 import { getShopByDomain, shopClient, shopSettings } from "../services/shops";
 import { bumpStat } from "../services/stats";
 import { clientIp, type AppEnv } from "./util";
@@ -63,8 +63,7 @@ storefront.post("/quote", async (c) => {
   if (!shop || shop.uninstalled_at) return c.json({ ok: false, message: "Boutique inconnue" }, 404);
   const settings = shopSettings(shop);
   const offers = await activeOffers(shop.id);
-  const upsellVariants = offers.filter((o) => o.type === "upsell" && p.upsellIds.includes(o.id)).map((o) => (o.config as { variantId: string }).variantId);
-  const catalog = await loadVariants(await shopClient(shop), [p.variantId, ...upsellVariants]);
+  const catalog = await loadVariants(await shopClient(shop), [p.variantId, ...offerVariantIds(offers, p)]);
   const quote = computeQuote(
     { ...p, country: p.country },
     { catalog, offers, shippingRates: settings.orders.shippingRates, discountCodes: settings.orders.discountCodes, allowOutOfStock: settings.orders.allowOutOfStock },

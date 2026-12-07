@@ -214,7 +214,7 @@ export async function buildStorefrontConfig(shop: ShopRow) {
   const settings = shopSettings(shop);
   const forms = await sql()<FormRow[]>`SELECT * FROM forms WHERE shop_id = ${shop.id} AND active AND deleted_at IS NULL`;
   const products = await sql()<{ product_id: string; form_id: string }[]>`SELECT product_id, form_id FROM form_products WHERE shop_id = ${shop.id}`;
-  const pixels = await sql()<{ provider: string; pixel_id: string }[]>`SELECT provider, pixel_id FROM pixels WHERE shop_id = ${shop.id} AND enabled`;
+  const pixels = await sql()<{ provider: string; pixel_id: string; settings: Record<string, unknown> }[]>`SELECT provider, pixel_id, settings FROM pixels WHERE shop_id = ${shop.id} AND enabled`;
   const offers = await activeOffers(shop.id);
   const def = forms.find((f) => f.is_default);
   return {
@@ -231,12 +231,22 @@ export async function buildStorefrontConfig(shop: ShopRow) {
     hasDiscountCodes: settings.orders.discountCodes.some((c) => c.enabled),
     fraud: { honeypot: settings.fraud.honeypot, turnstileSiteKey: settings.fraud.turnstile.enabled ? settings.fraud.turnstile.siteKey : "" },
     abandoned: settings.abandoned.enabled,
+    enabled: settings.general.formEnabled,
+    redirect: settings.general.redirect,
+    codFee: settings.general.codFee.enabled ? { label: settings.general.codFee.label, amount: settings.general.codFee.amount } : null,
+    visibility: settings.visibility,
+    otpTexts: settings.otp.texts,
+    placesKey: settings.integrations.places.enabled ? settings.integrations.places.apiKey : "",
     tracking: {
-      pixels: pixels.map((p) => ({ provider: p.provider, id: p.pixel_id })),
+      pixels: pixels.map((p) => ({ provider: p.provider, id: p.pixel_id, productIds: Array.isArray(p.settings?.productIds) ? (p.settings.productIds as string[]) : [] })),
       submitEvent: settings.tracking.submitEvent === "Custom" ? settings.tracking.submitCustomName : settings.tracking.submitEvent,
       submitIsCustom: settings.tracking.submitEvent === "Custom",
       initiateCheckout: settings.tracking.initiateCheckout,
       pageView: settings.tracking.sendPageView,
+      addToCart: settings.tracking.addToCart,
+      addPaymentInfo: settings.tracking.addPaymentInfo,
+      viewContent: settings.tracking.viewContent,
+      disableAll: settings.tracking.disableAll,
     },
     publishedAt: new Date().toISOString(),
   };

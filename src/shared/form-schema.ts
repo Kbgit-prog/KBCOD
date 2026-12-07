@@ -1,13 +1,42 @@
 import { z } from "zod";
 
 /**
- * Configuration d'un formulaire COD. Partagée par l'admin (constructeur),
- * le serveur (validation) et le storefront (rendu).
+ * Configuration d'un formulaire COD (v2). Partagée par l'admin (constructeur),
+ * le serveur (validation) et la vitrine (rendu). Organisation calquée sur les
+ * habitudes des marchands (type de formulaire, bouton d'achat, pays, champs,
+ * design, préférences, messages).
  */
 
-const color = z.string().regex(/^#[0-9a-fA-F]{3,8}$|^transparent$/, "Couleur hexadécimale attendue");
+export const color = z.string().regex(/^#[0-9a-fA-F]{3,8}$|^transparent$/, "Couleur hexadécimale attendue");
 const shortText = z.string().max(300);
 const longText = z.string().max(5000);
+const optionalUrl = z.string().url().max(2000).or(z.literal("")).default("");
+
+export const ICONS = [
+  "none",
+  "user",
+  "phone",
+  "pin",
+  "city",
+  "mail",
+  "note",
+  "cart",
+  "bag",
+  "truck",
+  "whatsapp",
+  "check",
+  "arrow",
+  "lock",
+  "gift",
+  "star",
+  "tag",
+  "calendar",
+  "building",
+  "hash",
+] as const;
+export type IconName = (typeof ICONS)[number];
+
+export const ANIMATIONS = ["none", "pulse", "shake", "bounce", "glow", "wobble"] as const;
 
 export const conditionSchema = z.object({
   fieldKey: z.string().min(1).max(64),
@@ -15,13 +44,33 @@ export const conditionSchema = z.object({
   value: z.string().max(300).default(""),
 });
 
+/** Style d'un bouton (bouton d'achat, bouton de commande, boutons personnalisés). */
+export const buttonStyleSchema = z.object({
+  background: color.default("#ef4444"),
+  /** Couleur de fin d'un dégradé (facultatif). */
+  gradientTo: color.nullable().default(null),
+  textColor: color.default("#ffffff"),
+  textSize: z.number().int().min(12).max(28).default(17),
+  bold: z.boolean().default(true),
+  italic: z.boolean().default(false),
+  uppercase: z.boolean().default(false),
+  borderColor: color.default("#000000"),
+  borderWidth: z.number().int().min(0).max(6).default(0),
+  radius: z.number().int().min(0).max(40).default(10),
+  shadow: z.number().int().min(0).max(40).default(4),
+  animation: z.enum(ANIMATIONS).default("pulse"),
+  icon: z.enum(ICONS).default("cart"),
+  height: z.number().int().min(36).max(90).default(54),
+});
+export type ButtonStyle = z.infer<typeof buttonStyleSchema>;
+
 const base = {
   id: z.string().min(1).max(64),
   visible: z.boolean().default(true),
   condition: conditionSchema.nullable().default(null),
 };
 
-/** Types de champs de saisie client. */
+/** Champs « Shopify » (données de commande) puis champs personnalisés. */
 export const INPUT_TYPES = [
   "first_name",
   "last_name",
@@ -35,6 +84,7 @@ export const INPUT_TYPES = [
   "province",
   "zip",
   "country",
+  "company",
   "note",
   "text",
   "textarea",
@@ -53,22 +103,30 @@ export const fieldElementSchema = z.object({
   ...base,
   type: z.literal("field"),
   input: z.enum(INPUT_TYPES),
-  /** Clé stable utilisée pour le mapping Sheets, les conditions et les commandes. */
+  /** Clé stable utilisée pour Google Sheets, les conditions et les commandes. */
   key: z.string().regex(/^[a-z0-9_]{1,64}$/, "Clé : minuscules, chiffres et _ uniquement"),
   label: shortText.default(""),
+  hideLabel: z.boolean().default(false),
   placeholder: shortText.default(""),
   required: z.boolean().default(false),
   errorMessage: shortText.default(""),
+  /** Texte fixe placé devant la saisie (ex. « +225 »), non effaçable par le client. */
+  prefix: z.string().max(20).default(""),
   defaultValue: shortText.default(""),
+  /** Cases à cocher : texte affiché à côté de la case (lien autorisé pour la politique). */
+  text: shortText.default(""),
+  linkUrl: optionalUrl,
   options: z.array(z.string().max(200)).max(100).default([]),
   minLength: z.number().int().min(0).max(5000).nullable().default(null),
   maxLength: z.number().int().min(1).max(5000).nullable().default(null),
   width: z.enum(["full", "half"]).default("full"),
   icon: z.boolean().default(true),
-  /** Pays par défaut pour la validation du téléphone (ISO 3166-1 alpha-2). */
+  iconName: z.enum(ICONS).nullable().default(null),
+  /** Téléphone : pays par défaut (sinon celui du formulaire). */
   phoneCountry: z.string().length(2).nullable().default(null),
-  /** Autoriser les numéros d'un autre pays que le pays par défaut. */
-  phoneInternational: z.boolean().default(true),
+  phoneAutoValidate: z.boolean().default(true),
+  phoneMobileOnly: z.boolean().default(false),
+  phoneFormCountriesOnly: z.boolean().default(false),
 });
 
 export const headingElementSchema = z.object({
@@ -78,22 +136,26 @@ export const headingElementSchema = z.object({
   size: z.number().int().min(10).max(48).default(20),
   align: z.enum(["left", "center", "right"]).default("center"),
   color: color.nullable().default(null),
+  bold: z.boolean().default(true),
+  italic: z.boolean().default(false),
 });
 
 export const textElementSchema = z.object({
   ...base,
   type: z.literal("text"),
   text: longText.default(""),
-  align: z.enum(["left", "center", "right"]).default("left"),
+  align: z.enum(["left", "center", "right"]).default("center"),
   size: z.number().int().min(10).max(32).default(14),
   color: color.nullable().default(null),
   background: color.nullable().default(null),
+  bold: z.boolean().default(false),
+  italic: z.boolean().default(false),
 });
 
 export const imageElementSchema = z.object({
   ...base,
   type: z.literal("image"),
-  url: z.string().url().max(2000).or(z.literal("")).default(""),
+  url: optionalUrl,
   alt: shortText.default(""),
   maxWidth: z.number().int().min(20).max(1200).default(600),
 });
@@ -101,9 +163,8 @@ export const imageElementSchema = z.object({
 export const countdownElementSchema = z.object({
   ...base,
   type: z.literal("countdown"),
-  text: shortText.default("L'offre se termine dans"),
+  text: shortText.default("Offre limitée, se termine dans"),
   minutes: z.number().int().min(1).max(10080).default(15),
-  /** restart : relance le minuteur à expiration ; hide : masque l'élément. */
   onEnd: z.enum(["restart", "hide"]).default("restart"),
   background: color.nullable().default(null),
   color: color.nullable().default(null),
@@ -117,12 +178,8 @@ export const cartElementSchema = z.object({
   showQuantity: z.boolean().default(true),
   showPrice: z.boolean().default(true),
   maxQuantity: z.number().int().min(1).max(999).default(10),
-});
-
-export const offersElementSchema = z.object({
-  ...base,
-  type: z.literal("quantity_offers"),
-  title: shortText.default("Choisissez votre offre"),
+  /** Titre des offres de quantité et des packs affichés dans ce bloc. */
+  offersTitle: shortText.default("Choisissez votre offre"),
 });
 
 export const upsellElementSchema = z.object({
@@ -134,7 +191,7 @@ export const upsellElementSchema = z.object({
 export const shippingElementSchema = z.object({
   ...base,
   type: z.literal("shipping"),
-  title: shortText.default("Mode de livraison"),
+  title: shortText.default("Options d'expédition"),
 });
 
 export const summaryElementSchema = z.object({
@@ -144,7 +201,7 @@ export const summaryElementSchema = z.object({
   shippingLabel: shortText.default("Livraison"),
   discountLabel: shortText.default("Réduction"),
   totalLabel: shortText.default("Total"),
-  freeLabel: shortText.default("Gratuite"),
+  freeLabel: shortText.default("Gratuit"),
 });
 
 export const discountElementSchema = z.object({
@@ -158,8 +215,35 @@ export const discountElementSchema = z.object({
 export const submitElementSchema = z.object({
   ...base,
   type: z.literal("submit"),
-  text: shortText.default("Acheter maintenant - {total}"),
-  subtext: shortText.default("Paiement à la livraison"),
+  text: shortText.default("COMMANDER MAINTENANT"),
+  subtext: shortText.default("{total}"),
+  style: buttonStyleSchema.prefault({ uppercase: true, italic: true }),
+});
+
+export const whatsappButtonSchema = z.object({
+  ...base,
+  type: z.literal("whatsapp_button"),
+  text: shortText.default("Commander sur WhatsApp"),
+  /** Numéro au format international, sans espaces (ex. 2250700000000). */
+  phone: z.string().regex(/^\+?\d{6,15}$|^$/).default(""),
+  message: shortText.default("Bonjour, je souhaite commander : {product} ({variant}) x{quantity} — {total}"),
+  style: buttonStyleSchema.prefault({ background: "#25d366", icon: "whatsapp", animation: "none" }),
+});
+
+export const linkButtonSchema = z.object({
+  ...base,
+  type: z.literal("link_button"),
+  text: shortText.default("En savoir plus"),
+  url: optionalUrl,
+  newTab: z.boolean().default(true),
+  style: buttonStyleSchema.prefault({ background: "#111827", icon: "arrow", animation: "none" }),
+});
+
+export const checkoutButtonSchema = z.object({
+  ...base,
+  type: z.literal("checkout_button"),
+  text: shortText.default("Payer en ligne"),
+  style: buttonStyleSchema.prefault({ background: "#111827", icon: "lock", animation: "none" }),
 });
 
 export const dividerElementSchema = z.object({
@@ -181,12 +265,14 @@ export const elementSchema = z.discriminatedUnion("type", [
   imageElementSchema,
   countdownElementSchema,
   cartElementSchema,
-  offersElementSchema,
   upsellElementSchema,
   shippingElementSchema,
   summaryElementSchema,
   discountElementSchema,
   submitElementSchema,
+  whatsappButtonSchema,
+  linkButtonSchema,
+  checkoutButtonSchema,
   dividerElementSchema,
   spacerElementSchema,
 ]);
@@ -195,63 +281,60 @@ export type FormElement = z.infer<typeof elementSchema>;
 export type FieldElement = z.infer<typeof fieldElementSchema>;
 export type ElementType = FormElement["type"];
 
+export const PRESETS = ["custom", "classic", "cod_red", "sunset", "ocean", "midnight", "rose", "forest", "golden"] as const;
+export type PresetName = (typeof PRESETS)[number];
+
 export const designSchema = z.object({
-  template: z.enum(["classic", "modern", "minimal", "bold"]).default("modern"),
+  preset: z.enum(PRESETS).default("cod_red"),
   direction: z.enum(["ltr", "rtl"]).default("ltr"),
+  /** Libellés à gauche des champs (ordinateur) ou au-dessus. Sur mobile, toujours au-dessus. */
+  labelPosition: z.enum(["left", "top"]).default("left"),
   fontFamily: z.string().max(120).default("inherit"),
-  fontSize: z.number().int().min(10).max(24).default(14),
-  textColor: color.default("#1f2937"),
-  labelColor: color.default("#374151"),
-  labelBold: z.boolean().default(true),
-  labelItalic: z.boolean().default(false),
-  showLabels: z.boolean().default(true),
+  textColor: color.default("#000000"),
+  textSize: z.number().int().min(10).max(24).default(16),
+  bold: z.boolean().default(false),
+  italic: z.boolean().default(false),
   background: color.default("#ffffff"),
-  borderColor: color.default("#e5e7eb"),
-  borderWidth: z.number().int().min(0).max(10).default(1),
-  borderRadius: z.number().int().min(0).max(40).default(12),
-  shadow: z.enum(["none", "sm", "md", "lg"]).default("sm"),
+  borderColor: color.default("#000000"),
+  borderWidth: z.number().int().min(0).max(10).default(0),
+  radius: z.number().int().min(0).max(40).default(10),
+  shadow: z.number().int().min(0).max(40).default(14),
   padding: z.number().int().min(0).max(60).default(16),
   spacing: z.number().int().min(0).max(40).default(12),
   maxWidth: z.number().int().min(280).max(1200).default(560),
-  fieldBackground: color.default("#ffffff"),
-  fieldTextColor: color.default("#111827"),
-  fieldBorderColor: color.default("#d1d5db"),
-  fieldBorderWidth: z.number().int().min(0).max(6).default(1),
-  fieldRadius: z.number().int().min(0).max(30).default(8),
-  fieldHeight: z.number().int().min(32).max(72).default(44),
-  focusColor: color.default("#2563eb"),
-  iconColor: color.default("#6b7280"),
+  accentColor: color.default("#ef4444"),
   errorColor: color.default("#dc2626"),
-  accentColor: color.default("#2563eb"),
-  buttonBackground: color.default("#111827"),
-  buttonTextColor: color.default("#ffffff"),
-  buttonRadius: z.number().int().min(0).max(40).default(10),
-  buttonFontSize: z.number().int().min(12).max(28).default(17),
-  buttonBold: z.boolean().default(true),
-  buttonHeight: z.number().int().min(36).max(90).default(54),
-  buttonBorderColor: color.default("#111827"),
-  buttonBorderWidth: z.number().int().min(0).max(6).default(0),
-  buttonAnimation: z.enum(["none", "pulse", "shake", "bounce", "glow"]).default("pulse"),
   overlayColor: color.default("#00000099"),
+  field: z
+    .object({
+      labelColor: color.default("#000000"),
+      labelBold: z.boolean().default(true),
+      background: color.default("#ffffff"),
+      textColor: color.default("#111827"),
+      borderColor: color.default("#d1d5db"),
+      borderWidth: z.number().int().min(0).max(6).default(1),
+      radius: z.number().int().min(0).max(30).default(8),
+      height: z.number().int().min(32).max(72).default(44),
+      iconBackground: color.default("#f3f4f6"),
+      iconColor: color.default("#111827"),
+      focusColor: color.default("#ef4444"),
+    })
+    .prefault({}),
 });
 export type FormDesign = z.infer<typeof designSchema>;
 
 export const messagesSchema = z.object({
-  required: shortText.default("Ce champ est obligatoire"),
-  invalidPhone: shortText.default("Numéro de téléphone invalide"),
-  invalidEmail: shortText.default("Adresse e-mail invalide"),
-  tooShort: shortText.default("Valeur trop courte"),
-  tooLong: shortText.default("Valeur trop longue"),
+  required: shortText.default("Ce champ est obligatoire."),
+  invalid: shortText.default("Ce champ est invalide."),
+  invalidPhone: shortText.default("Numéro de téléphone invalide."),
+  invalidEmail: shortText.default("Adresse e-mail invalide."),
+  soldOut: shortText.default("Rupture de stock"),
   submitting: shortText.default("Envoi en cours…"),
   submitError: shortText.default("Une erreur est survenue. Veuillez réessayer."),
   blocked: shortText.default("Nous ne pouvons pas accepter cette commande. Contactez-nous."),
-  limitReached: shortText.default("Vous avez atteint le nombre maximal de commandes autorisé. Réessayez plus tard."),
-  outOfStock: shortText.default("Ce produit est en rupture de stock"),
+  limitReached: shortText.default("Désolé, vous n'êtes pas autorisé à passer plus de commandes, veuillez réessayer plus tard."),
   successTitle: shortText.default("Merci pour votre commande !"),
   successText: longText.default("Votre commande {order_name} a bien été enregistrée. Nous vous appellerons pour la confirmer."),
-  otpTitle: shortText.default("Vérification du numéro"),
-  otpText: shortText.default("Saisissez le code reçu par SMS"),
-  otpInvalid: shortText.default("Code incorrect"),
   discountInvalid: shortText.default("Code promo invalide"),
   discountApplied: shortText.default("Code promo appliqué"),
 });
@@ -259,32 +342,34 @@ export type FormMessages = z.infer<typeof messagesSchema>;
 
 export const settingsSchema = z.object({
   mode: z.enum(["embedded", "popup"]).default("popup"),
-  /** Texte du bouton qui ouvre la popup (mode popup). */
-  openButtonText: shortText.default("Commander - Paiement à la livraison"),
-  openButtonSubtext: shortText.default(""),
-  hideAddToCart: z.boolean().default(false),
-  hideBuyNow: z.boolean().default(true),
+  /** Bouton qui ouvre le formulaire (mode Pop-up). */
+  buyButton: z
+    .object({
+      text: shortText.default("Commander maintenant - Paiement à la livraison"),
+      subtitle: shortText.default(""),
+      style: buttonStyleSchema.prefault({}),
+    })
+    .prefault({}),
   stickyButton: z
     .object({
       enabled: z.boolean().default(true),
-      mobileOnly: z.boolean().default(true),
-      text: shortText.default("Commander maintenant"),
       position: z.enum(["bottom", "top"]).default("bottom"),
+      /** Toujours visible (sinon seulement quand le bouton d'achat n'est plus à l'écran). */
+      alwaysVisible: z.boolean().default(false),
+      desktop: z.boolean().default(false),
+      text: shortText.default(""),
     })
     .prefault({}),
   countries: z.array(z.string().length(2)).max(250).default(["CI"]),
   defaultCountry: z.string().length(2).default("CI"),
   outOfStock: z.enum(["disable", "hide", "allow"]).default("disable"),
-  redirect: z
-    .object({
-      type: z.enum(["message", "order_status", "url"]).default("message"),
-      url: z.string().url().max(2000).or(z.literal("")).default(""),
-    })
-    .prefault({}),
-  autocomplete: z.boolean().default(true),
-  /** Ouvre la popup de downsell quand le client ferme le formulaire. */
+  disableAutocomplete: z.boolean().default(false),
+  /** Affiche l'upsell 1-Click dans une fenêtre après la commande. */
+  postPurchasePopup: z.boolean().default(true),
   downsellOnClose: z.boolean().default(true),
-  /** Sélecteur CSS de boutons du thème qui doivent ouvrir le formulaire. */
+  hideAddToCart: z.boolean().default(false),
+  hideBuyNow: z.boolean().default(true),
+  /** Sélecteur CSS de boutons du thème (PageFly, GemPages…) qui ouvrent le formulaire. */
   triggerSelector: z.string().max(300).default(""),
 });
 export type FormSettings = z.infer<typeof settingsSchema>;
@@ -295,7 +380,7 @@ export const customCssSchema = z.object({
 });
 
 export const formConfigSchema = z.object({
-  schemaVersion: z.literal(1).default(1),
+  schemaVersion: z.literal(2).default(2),
   settings: settingsSchema.prefault({}),
   design: designSchema.prefault({}),
   messages: messagesSchema.prefault({}),
@@ -320,8 +405,7 @@ export function checkFormInvariants(config: FormConfig): string[] {
       }
     }
   }
-  const phone = config.elements.find((e) => e.type === "field" && e.input === "phone");
-  if (!phone) errors.push("Le formulaire doit contenir un champ Téléphone");
+  if (!config.elements.some((e) => e.type === "field" && e.input === "phone")) errors.push("Le formulaire doit contenir un champ Téléphone");
   if (!config.elements.some((e) => e.type === "submit")) errors.push("Le formulaire doit contenir un bouton de commande");
   for (const el of config.elements) {
     if (el.condition && !keys.has(el.condition.fieldKey)) {
@@ -331,10 +415,12 @@ export function checkFormInvariants(config: FormConfig): string[] {
   return errors;
 }
 
+/** Accepte aussi les configurations v1 (les nouveaux réglages prennent leurs valeurs par défaut). */
 export function parseFormConfig(input: unknown):
   | { ok: true; config: FormConfig }
   | { ok: false; errors: string[] } {
-  const r = formConfigSchema.safeParse(input);
+  const raw = input && typeof input === "object" ? { ...(input as Record<string, unknown>), schemaVersion: 2 } : input;
+  const r = formConfigSchema.safeParse(raw);
   if (!r.success) {
     return { ok: false, errors: r.error.issues.map((i) => `${i.path.join(".")} : ${i.message}`) };
   }

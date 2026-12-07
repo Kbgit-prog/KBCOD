@@ -7,7 +7,7 @@ import { processDueJobs } from "../src/server/services/jobs";
 import { buildUserData, normName, normPhone } from "../src/server/services/meta";
 import { handleSubmit } from "../src/server/services/orders";
 import { registerAllJobs } from "../src/server/services/registry";
-import { buildRows, columnLetter, defaultMapping, parseSpreadsheetId } from "../src/server/services/sheets";
+import { buildRows, columnLetter, defaultColumns, parseSpreadsheetId } from "../src/server/services/sheets";
 import { handleWebhook } from "../src/server/services/webhooks";
 import { verifySessionToken } from "../src/server/shopify/session-token";
 import { verifyWebhookHmac } from "../src/server/shopify/webhook";
@@ -83,14 +83,14 @@ describe("Google Sheets", () => {
 
   it("synchronise après création, respecte le mapping et ne duplique pas", async () => {
     const shop = await createShop("sheets.myshopify.com");
-    await db`INSERT INTO google_connections (shop_id, refresh_token_enc, access_token_enc, access_expires_at, spreadsheet_id, sheet_title, mapping, enabled)
-      VALUES (${shop.id}, ${encrypt("rt")}, ${encrypt("at")}, ${new Date(Date.now() + 3600_000)}, 'sheet123', 'Commandes', ${db.json(defaultMapping())}, true)`;
+    await db`INSERT INTO google_connections (shop_id, refresh_token_enc, access_token_enc, access_expires_at, spreadsheet_id, sheet_title, columns, enabled)
+      VALUES (${shop.id}, ${encrypt("rt")}, ${encrypt("at")}, ${new Date(Date.now() + 3600_000)}, 'sheet123', 'Commandes', ${db.json(defaultColumns())}, true)`;
     const appended: any[] = [];
     let fail = 1;
     const google: Route = (url, init) => {
       if (url.hostname !== "sheets.googleapis.com") return undefined;
       if (url.pathname.includes("/values/") && url.pathname.includes("1%3A1") || decodeURIComponent(url.pathname).includes("!1:1")) {
-        return json({ values: [defaultMapping().map((m) => m.header)] });
+        return json({ values: [defaultColumns()] });
       }
       if (url.pathname.endsWith(":append")) {
         if (fail-- > 0) return json({ error: { message: "Backend Error" } }, 503);
@@ -113,9 +113,10 @@ describe("Google Sheets", () => {
     expect(sync!.status).toBe("synced");
     expect(appended).toHaveLength(1);
     const row = appended[0][0];
+    // Colonnes par défaut : A date, B n°, C nom, D téléphone, E adresse, F produits, G quantité, H total.
     expect(row[3]).toBe("+2250707070707");
-    expect(row[5]).toBe("Bouaké");
-    expect(row[8]).toBe(12000);
+    expect(row[4]).toBe("Quartier Commerce");
+    expect(row[7]).toBe(12000);
     await db`UPDATE jobs SET status = 'pending', run_at = now() WHERE dedupe_key = ${`sheets:${p.submissionId}`}`;
     await processDueJobs({ budgetMs: 3000 });
     expect(appended).toHaveLength(1);
@@ -123,8 +124,8 @@ describe("Google Sheets", () => {
 
   it("colonne absente ou jeton révoqué : intervention requise, commande conservée", async () => {
     const shop = await createShop("sheets2.myshopify.com");
-    await db`INSERT INTO google_connections (shop_id, refresh_token_enc, access_token_enc, access_expires_at, spreadsheet_id, sheet_title, mapping, enabled)
-      VALUES (${shop.id}, ${encrypt("rt")}, ${encrypt("at")}, ${new Date(Date.now() - 1000)}, 'sheet123', 'Commandes', ${db.json(defaultMapping())}, true)`;
+    await db`INSERT INTO google_connections (shop_id, refresh_token_enc, access_token_enc, access_expires_at, spreadsheet_id, sheet_title, columns, enabled)
+      VALUES (${shop.id}, ${encrypt("rt")}, ${encrypt("at")}, ${new Date(Date.now() - 1000)}, 'sheet123', 'Commandes', ${db.json(defaultColumns())}, true)`;
     const google: Route = (url) => {
       if (url.hostname === "oauth2.googleapis.com") return json({ error: "invalid_grant" }, 400);
       return undefined;
@@ -151,7 +152,7 @@ describe("Google Sheets", () => {
       shopify_order_name: "#1",
       status: "created",
     };
-    const rows = buildRows(sub, [{ header: "Produit", source: "product_title" }, { header: "Qté", source: "quantity" }, { header: "N°", source: "order_name" }], ["N°", "Produit", "Qté"], "product", { money_format: "{{amount}}", timezone: "UTC" });
+    const rows = buildRows(sub, ["order_name", "product_title", "quantity"], "product", { money_format: "{{amount}}", timezone: "UTC" });
     expect(rows).toEqual([["#1", "P1", 2], ["#1", "P2", 1]]);
   });
 });

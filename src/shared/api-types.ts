@@ -13,6 +13,7 @@ export const submitSchema = z.object({
   variantId: numId,
   quantity: z.number().int().min(1).max(999),
   tierId: z.string().max(64).nullable().default(null),
+  bundleId: z.string().uuid().nullable().default(null),
   upsellIds: z.array(z.string().uuid()).max(10).default([]),
   downsellId: z.string().uuid().nullable().default(null),
   shippingRateId: z.string().max(64).nullable().default(null),
@@ -25,6 +26,7 @@ export const submitSchema = z.object({
       ttclid: z.string().max(400).nullable().default(null),
       pageUrl: z.string().max(2000).nullable().default(null),
       referrer: z.string().max(2000).nullable().default(null),
+      utm: z.record(z.string().max(40), z.string().max(200)).default({}),
     })
     .prefault({}),
   /** Champ piège invisible : doit rester vide. */
@@ -63,6 +65,7 @@ export const quoteRequestSchema = submitSchema.pick({
   variantId: true,
   quantity: true,
   tierId: true,
+  bundleId: true,
   upsellIds: true,
   downsellId: true,
   shippingRateId: true,

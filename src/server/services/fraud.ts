@@ -1,4 +1,4 @@
-import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
+import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js/max";
 import { sql, type Sql } from "../db";
 import { pseudo } from "../lib/crypto";
 import type { FraudSettings, LimitRule } from "./settings";
@@ -21,12 +21,28 @@ export interface FraudDecision {
   allowlisted: boolean;
 }
 
-export function normalizePhone(raw: string, defaultCountry: string): { e164: string; callingCode: string } | null {
+export interface NormalizedPhone {
+  e164: string;
+  callingCode: string;
+  country: string | null;
+  valid: boolean;
+  mobile: boolean | null;
+}
+
+/** Normalise un numéro en E.164 ; `valid`/`mobile` utilisent les métadonnées complètes (numérotation officielle). */
+export function normalizePhone(raw: string, defaultCountry: string): NormalizedPhone | null {
   const cleaned = raw.replace(/[^\d+]/g, "").replace(/^00/, "+");
   if (cleaned.replace(/\D/g, "").length < 6) return null;
   const p = parsePhoneNumberFromString(cleaned, defaultCountry.toUpperCase() as CountryCode);
   if (!p || !p.isPossible()) return null;
-  return { e164: p.number, callingCode: p.countryCallingCode };
+  const type = p.getType();
+  return {
+    e164: p.number,
+    callingCode: p.countryCallingCode,
+    country: p.country ?? null,
+    valid: p.isValid(),
+    mobile: type === undefined ? null : type === "MOBILE" || type === "FIXED_LINE_OR_MOBILE",
+  };
 }
 
 export function normalizeEmail(raw: string): string | null {
@@ -135,9 +151,47 @@ export async function recordFraudEvent(shopId: string, submissionId: string | nu
   await sql()`INSERT INTO fraud_events (shop_id, submission_id, rule, action, detail) VALUES (${shopId}, ${submissionId}, ${rule}, ${action}, ${detail ?? null})`;
 }
 
+function lines(text: string): string[] {
+  return text
+    .split(/[\n,;]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function ipMatches(pattern: string, ip: string): boolean {
+  const p = pattern.replace(/\*$/, "");
+  return pattern.endsWith("*") || pattern.endsWith(".") || pattern.endsWith(":") ? ip.startsWith(p) : ip === p;
+}
+
+/** Listes en zones de texte : téléphones, e-mails, IP bloquées et IP autorisées. */
+export function matchTextLists(settings: FraudSettings, raw: EvaluateInput["raw"]): { block: string[]; allow: boolean } {
+  const block: string[] = [];
+  if (!raw) return { block, allow: false };
+  const l = settings.lists;
+  if (raw.ip && lines(l.allowedIps).some((p) => ipMatches(p, raw.ip!))) return { block, allow: true };
+  if (raw.ip && lines(l.blockedIps).some((p) => ipMatches(p, raw.ip!))) block.push("liste_noire:ip");
+  if (raw.phoneE164) {
+    const phones = lines(l.blockedPhones).map((x) => normalizePhone(x, raw.defaultCountry)?.e164).filter(Boolean);
+    if (phones.includes(raw.phoneE164)) block.push("liste_noire:telephone");
+  }
+  if (raw.email) {
+    const email = raw.email.toLowerCase();
+    const domain = email.split("@")[1] ?? "";
+    for (const e of lines(l.blockedEmails).map((x) => x.toLowerCase())) {
+      if (e === email || (!e.includes("@") && (e === domain || domain.endsWith(`.${e}`)))) {
+        block.push("liste_noire:email");
+        break;
+      }
+    }
+  }
+  return { block, allow: false };
+}
+
 const severity: Record<FraudAction, number> = { allow: 0, flag: 1, otp: 2, limit: 3, block: 4 };
 
 export interface EvaluateInput {
+  /** Valeurs en clair, utilisées uniquement pour comparer aux listes saisies par le marchand (jamais stockées). */
+  raw?: { phoneE164: string | null; email: string | null; ip: string | null; zip: string | null; defaultCountry: string };
   shopId: string;
   submissionId: string;
   identity: Identity;
@@ -168,8 +222,16 @@ export async function evaluateFraud(
   if (!settings.enabled) return { action: "allow", reasons, message: null, allowlisted: false };
 
   const lists = await matchLists(q, input.shopId, input.identity);
-  if (lists.allow) return { action: "allow", reasons: ["liste_blanche"], message: null, allowlisted: true };
-  for (const b of lists.block) raise("block", b);
+  const text = matchTextLists(settings, input.raw);
+  if (lists.allow || text.allow) return { action: "allow", reasons: ["liste_blanche"], message: null, allowlisted: true };
+  for (const b of [...lists.block, ...text.block]) raise("block", b);
+  if (settings.postalCodes.enabled && input.raw) {
+    const allowed = lines(settings.postalCodes.allowed).map((x) => x.replace(/\s/g, "").toUpperCase());
+    const zip = (input.raw.zip ?? "").replace(/\s/g, "").toUpperCase();
+    if (allowed.length && !allowed.some((a) => (a.endsWith("*") ? zip.startsWith(a.slice(0, -1)) : zip === a))) {
+      raise("block", "code_postal_non_desservi", settings.postalCodes.message);
+    }
+  }
 
   if (settings.honeypot && input.honeypot.trim() !== "") raise("block", "robot:champ_piege");
   if (input.elapsedMs < settings.minFillMs) raise("block", "robot:envoi_trop_rapide");

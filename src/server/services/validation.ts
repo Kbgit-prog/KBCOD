@@ -1,5 +1,4 @@
 import type { FieldElement, FormConfig, FormElement } from "../../shared/form-schema";
-import { getCountryCallingCode, type CountryCode } from "libphonenumber-js";
 import { normalizeEmail, normalizePhone } from "./fraud";
 
 export type FieldValues = Record<string, string | boolean | string[]>;
@@ -43,6 +42,7 @@ export interface ValidatedFields {
 
 /** Validation serveur des champs selon la configuration du formulaire (ne fait jamais confiance au navigateur). */
 export function validateFields(config: FormConfig, input: FieldValues, defaultCountry: string): ValidatedFields {
+  const formCountries = config.settings.countries;
   const errors: Record<string, string> = {};
   const values: ValidatedFields["values"] = {};
   const m = config.messages;
@@ -70,17 +70,18 @@ export function validateFields(config: FormConfig, input: FieldValues, defaultCo
       if (f.required) errors[f.key] = msg(m.required);
       continue;
     }
-    if (f.minLength && text.length < f.minLength) errors[f.key] = msg(m.tooShort);
-    if ((f.maxLength && text.length > f.maxLength) || text.length > 2000) errors[f.key] = msg(m.tooLong);
+    if (f.minLength && text.length < f.minLength) errors[f.key] = msg(m.invalid);
+    if ((f.maxLength && text.length > f.maxLength) || text.length > 2000) errors[f.key] = msg(m.invalid);
     if ((f.input === "select" || f.input === "radio") && !f.options.includes(text)) errors[f.key] = msg(m.required);
     if (f.input === "phone" || f.input === "phone_secondary") {
       const p = normalizePhone(text, f.phoneCountry ?? defaultCountry);
-      const country = (f.phoneCountry ?? defaultCountry).toUpperCase();
-      if (!p) errors[f.key] = msg(m.invalidPhone);
-      else if (!f.phoneInternational && p.callingCode !== callingCodeOf(country)) errors[f.key] = msg(m.invalidPhone);
+      const okFormat = Boolean(p && (!f.phoneAutoValidate || p.valid));
+      const okMobile = !f.phoneMobileOnly || !p || p.mobile !== false;
+      const okCountry = !f.phoneFormCountriesOnly || !p || formCountries.length === 0 || (p.country !== null && formCountries.includes(p.country));
+      if (!p || !okFormat || !okMobile || !okCountry) errors[f.key] = msg(m.invalidPhone);
       else {
         values[f.key] = p.e164;
-        if (f.input === "phone" && !phone) phone = p;
+        if (f.input === "phone" && !phone) phone = { e164: p.e164, callingCode: p.callingCode };
         continue;
       }
     }
@@ -105,13 +106,6 @@ export function validateFields(config: FormConfig, input: FieldValues, defaultCo
   return { values, errors, phone, email, fields };
 }
 
-function callingCodeOf(country: string): string | null {
-  try {
-    return getCountryCallingCode(country as CountryCode);
-  } catch {
-    return null;
-  }
-}
 
 export interface CustomerInfo {
   firstName: string | null;
@@ -121,6 +115,7 @@ export interface CustomerInfo {
   email: string | null;
   address1: string | null;
   address2: string | null;
+  company: string | null;
   city: string | null;
   province: string | null;
   zip: string | null;
@@ -131,7 +126,7 @@ export interface CustomerInfo {
   extra: { key: string; label: string; value: string }[];
 }
 
-const STANDARD = new Set(["first_name", "last_name", "full_name", "phone", "email", "address", "address2", "city", "province", "zip", "country", "note", "marketing_consent"]);
+const STANDARD = new Set(["first_name", "last_name", "full_name", "phone", "email", "address", "address2", "city", "province", "zip", "country", "company", "note", "marketing_consent"]);
 
 export function extractCustomer(v: ValidatedFields, defaultCountry: string): CustomerInfo {
   const byInput = (input: string) => {
@@ -161,6 +156,7 @@ export function extractCustomer(v: ValidatedFields, defaultCountry: string): Cus
     email: v.email,
     address1: t("address"),
     address2: t("address2"),
+    company: t("company"),
     city: t("city"),
     province: t("province"),
     zip: t("zip"),

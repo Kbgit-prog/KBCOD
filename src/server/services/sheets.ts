@@ -11,14 +11,13 @@ import { asText } from "./validation";
 
 export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/spreadsheets"];
 
-export const mappingSchema = z
-  .array(z.object({ header: z.string().min(1).max(100), source: z.string().min(1).max(120) }))
-  .max(60);
-export type SheetMapping = z.infer<typeof mappingSchema>;
+/** Colonnes de la feuille : index 0 = colonne A. Valeur = donnée écrite ("" = colonne vide). */
+export const columnsSchema = z.array(z.string().max(120)).max(52);
+export type SheetColumns = z.infer<typeof columnsSchema>;
 
 export const BUILTIN_SOURCES: Record<string, string> = {
-  date: "Date",
-  order_name: "N° commande",
+  date: "Date et heure",
+  order_name: "N° de commande",
   order_id: "ID commande Shopify",
   status: "Statut",
   full_name: "Nom complet",
@@ -27,14 +26,15 @@ export const BUILTIN_SOURCES: Record<string, string> = {
   phone: "Téléphone",
   email: "E-mail",
   address: "Adresse",
-  address2: "Complément d'adresse",
+  address2: "Adresse 2",
   city: "Ville",
   province: "Région",
   zip: "Code postal",
   country: "Pays",
+  company: "Société",
   note: "Note",
   products: "Produits (titre × qté)",
-  product_title: "Produit",
+  product_title: "Nom du produit",
   variant_title: "Variante",
   sku: "SKU",
   quantity: "Quantité",
@@ -47,13 +47,23 @@ export const BUILTIN_SOURCES: Record<string, string> = {
   total: "Total",
   currency: "Devise",
   page_url: "Page d'origine",
+  utm_source: "Source (UTM)",
+  utm_campaign: "Campagne (UTM)",
 };
 
-export function defaultMapping(): SheetMapping {
-  return ["date", "order_name", "full_name", "phone", "address", "city", "products", "quantity", "total", "status"].map((s) => ({
-    header: BUILTIN_SOURCES[s]!,
-    source: s,
-  }));
+export function defaultColumns(): SheetColumns {
+  return ["date", "order_name", "full_name", "phone", "address", "products", "quantity", "total", "shipping_method", "note", "status"];
+}
+
+export function columnLetter(index: number): string {
+  let n = index + 1;
+  let s = "";
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
 }
 
 // ---------- OAuth ----------
@@ -128,7 +138,9 @@ export interface GoogleConnection {
   spreadsheet_title: string | null;
   sheet_title: string | null;
   sheet_id: string | null;
-  mapping: SheetMapping;
+  columns: SheetColumns;
+  insert_at_top: boolean;
+  abandoned_sheet_title: string | null;
   row_mode: "order" | "product";
   enabled: boolean;
   include_blocked: boolean;
@@ -223,13 +235,17 @@ export async function readHeaders(c: GoogleConnection, spreadsheetId: string, sh
   return ((json.values?.[0] ?? []) as string[]).map((h) => String(h ?? "").trim());
 }
 
-/** Écrit les en-têtes uniquement si la ligne 1 est vide (n'écrase jamais de données). */
+export function columnsOf(c: Pick<GoogleConnection, "columns">): SheetColumns {
+  return c.columns?.length ? c.columns : defaultColumns();
+}
+
+/** Écrit les noms des colonnes en ligne 1 uniquement si elle est vide (n'écrase jamais de données). */
 export async function writeHeadersIfEmpty(shopId: string): Promise<{ written: boolean; headers: string[] }> {
   const c = await getConnection(shopId);
   if (!c?.spreadsheet_id || !c.sheet_title) throw new Error("Choisissez d'abord un fichier et une feuille");
   const existing = await readHeaders(c, c.spreadsheet_id, c.sheet_title);
   if (existing.some((h) => h !== "")) return { written: false, headers: existing };
-  const headers = c.mapping.map((m) => m.header);
+  const headers = columnsOf(c).map((src) => (src ? labelOfSource(src) : ""));
   await sheetsFetch(c, `${encodeURIComponent(c.spreadsheet_id)}/values/${encodeURIComponent(`${quoteSheet(c.sheet_title)}!A1`)}?valueInputOption=RAW`, {
     method: "PUT",
     body: JSON.stringify({ values: [headers] }),
@@ -237,14 +253,21 @@ export async function writeHeadersIfEmpty(shopId: string): Promise<{ written: bo
   return { written: true, headers };
 }
 
+export function labelOfSource(src: string): string {
+  if (src.startsWith("field:")) return src.slice(6);
+  if (src.startsWith("const:")) return src.slice(6);
+  return BUILTIN_SOURCES[src] ?? src;
+}
+
 export async function createSpreadsheet(shopId: string, title: string) {
   const c = await getConnection(shopId);
   if (!c) throw new Error("Compte Google non connecté");
   const json = await sheetsFetch(c, "", {
     method: "POST",
-    body: JSON.stringify({ properties: { title }, sheets: [{ properties: { title: "Commandes" } }] }),
+    body: JSON.stringify({ properties: { title }, sheets: [{ properties: { title: "Commandes" } }, { properties: { title: "Abandons" } }] }),
   });
-  return { id: json.spreadsheetId as string, title, sheets: [{ id: String(json.sheets?.[0]?.properties?.sheetId ?? 0), title: "Commandes" }] };
+  const sheets = (json.sheets ?? []).map((s: any) => ({ id: String(s.properties.sheetId), title: s.properties.title as string }));
+  return { id: json.spreadsheetId as string, title, sheets };
 }
 
 // ---------- Construction des lignes ----------
@@ -253,66 +276,91 @@ function lineText(sub: SubmissionRow) {
   return (sub.quote?.lines ?? []).map((l) => `${l.title}${l.variantTitle && l.variantTitle !== "Default Title" ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(" | ");
 }
 
-export function buildRows(sub: SubmissionRow, mapping: SheetMapping, headers: string[], mode: "order" | "product", shop: Pick<ShopRow, "money_format" | "timezone">): (string | number)[][] {
+export function formatDate(d: Date, tz: string | null) {
+  return new Intl.DateTimeFormat("fr-FR", { timeZone: tz ?? "UTC", dateStyle: "short", timeStyle: "short" }).format(d);
+}
+
+/** Une ligne par commande (ou par produit) ; chaque valeur est placée dans la colonne choisie. */
+export function buildRows(sub: SubmissionRow, columns: SheetColumns, mode: "order" | "product", shop: Pick<ShopRow, "money_format" | "timezone">): (string | number)[][] {
   const q = sub.quote;
   const fmt = (minor: number) => Number((minor / 100).toFixed(2));
   const c = sub.customer;
-  const date = new Intl.DateTimeFormat("fr-FR", {
-    timeZone: shop.timezone ?? "UTC",
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(sub.created_at));
+  const date = formatDate(new Date(sub.created_at), shop.timezone);
+  const utm = ((sub as any).utm ?? sub.client?.utm ?? {}) as Record<string, string>;
   const items = mode === "product" && q?.lines.length ? q.lines : [null];
-  const colIndex = new Map<string, number>();
-  headers.forEach((h, i) => colIndex.set(h.trim().toLowerCase(), i));
-  const width = Math.max(headers.length, 1);
-  return items.map((line) => {
-    const row: (string | number)[] = new Array(width).fill("");
-    for (const m of mapping) {
-      const idx = colIndex.get(m.header.trim().toLowerCase());
-      if (idx === undefined) continue;
-      let value: string | number = "";
-      const src = m.source;
-      if (src.startsWith("field:")) value = asText(sub.fields[src.slice(6)] as any);
-      else if (src.startsWith("const:")) value = src.slice(6);
-      else
-        switch (src) {
-          case "date": value = date; break;
-          case "order_name": value = sub.shopify_order_name ?? ""; break;
-          case "order_id": value = sub.shopify_order_gid?.split("/").pop() ?? ""; break;
-          case "status": value = sub.status === "created" ? "Nouvelle" : sub.status; break;
-          case "full_name": value = c.fullName ?? ""; break;
-          case "first_name": value = c.firstName ?? ""; break;
-          case "last_name": value = c.lastName ?? ""; break;
-          case "phone": value = c.phone ?? ""; break;
-          case "email": value = c.email ?? ""; break;
-          case "address": value = c.address1 ?? ""; break;
-          case "address2": value = c.address2 ?? ""; break;
-          case "city": value = c.city ?? ""; break;
-          case "province": value = c.province ?? ""; break;
-          case "zip": value = c.zip ?? ""; break;
-          case "country": value = c.countryCode ?? ""; break;
-          case "note": value = c.note ?? ""; break;
-          case "products": value = line ? `${line.title} × ${line.quantity}` : lineText(sub); break;
-          case "product_title": value = line ? line.title : (q?.lines ?? []).map((l) => l.title).join(" | "); break;
-          case "variant_title": value = line ? line.variantTitle : (q?.lines ?? []).map((l) => l.variantTitle).join(" | "); break;
-          case "sku": value = line ? (line.sku ?? "") : (q?.lines ?? []).map((l) => l.sku ?? "").join(" | "); break;
-          case "quantity": value = line ? line.quantity : (q?.lines ?? []).reduce((s, l) => s + l.quantity, 0); break;
-          case "unit_price": value = line ? fmt(line.unitPrice) : (q?.lines ?? []).map((l) => formatMoney(l.unitPrice, shop.money_format)).join(" | "); break;
-          case "subtotal": value = fmt(q?.subtotal ?? 0); break;
-          case "shipping": value = fmt(q?.shipping?.price ?? 0); break;
-          case "shipping_method": value = q?.shipping?.name ?? ""; break;
-          case "discount": value = fmt(q?.discountTotal ?? 0); break;
-          case "discount_codes": value = (q?.discounts ?? []).map((d) => d.label).join(" | "); break;
-          case "total": value = fmt(Number(sub.total_minor ?? q?.total ?? 0)); break;
-          case "currency": value = sub.currency ?? ""; break;
-          case "page_url": value = sub.client?.pageUrl ?? ""; break;
-        }
-      // Écriture en mode RAW : aucune formule n'est interprétée (pas d'injection), le « + » du téléphone est conservé.
-      row[idx] = value;
-    }
-    return row;
+  return items.map((line) =>
+    columns.map((src) => {
+      if (!src) return "";
+      if (src.startsWith("field:")) return asText(sub.fields[src.slice(6)] as any);
+      if (src.startsWith("const:")) return src.slice(6);
+      switch (src) {
+        case "date": return date;
+        case "order_name": return sub.shopify_order_name ?? "";
+        case "order_id": return sub.shopify_order_gid?.split("/").pop() ?? "";
+        case "status": return sub.status === "created" ? "Nouvelle" : sub.status;
+        case "full_name": return c.fullName ?? "";
+        case "first_name": return c.firstName ?? "";
+        case "last_name": return c.lastName ?? "";
+        case "phone": return c.phone ?? "";
+        case "email": return c.email ?? "";
+        case "address": return c.address1 ?? "";
+        case "address2": return c.address2 ?? "";
+        case "city": return c.city ?? "";
+        case "province": return c.province ?? "";
+        case "zip": return c.zip ?? "";
+        case "country": return c.countryCode ?? "";
+        case "company": return c.company ?? "";
+        case "note": return c.note ?? "";
+        case "products": return line ? `${line.title} × ${line.quantity}` : lineText(sub);
+        case "product_title": return line ? line.title : (q?.lines ?? []).map((l) => l.title).join(" | ");
+        case "variant_title": return line ? line.variantTitle : (q?.lines ?? []).map((l) => l.variantTitle).join(" | ");
+        case "sku": return line ? (line.sku ?? "") : (q?.lines ?? []).map((l) => l.sku ?? "").join(" | ");
+        case "quantity": return line ? line.quantity : (q?.lines ?? []).reduce((s, l) => s + l.quantity, 0);
+        case "unit_price": return line ? fmt(line.unitPrice) : (q?.lines ?? []).map((l) => formatMoney(l.unitPrice, shop.money_format)).join(" | ");
+        case "subtotal": return fmt(q?.subtotal ?? 0);
+        case "shipping": return fmt(q?.shipping?.price ?? 0);
+        case "shipping_method": return q?.shipping?.name ?? "";
+        case "discount": return fmt(q?.discountTotal ?? 0);
+        case "discount_codes": return (q?.discounts ?? []).map((d) => d.label).join(" | ");
+        case "total": return fmt(Number(sub.total_minor ?? q?.total ?? 0));
+        case "currency": return sub.currency ?? "";
+        case "page_url": return sub.client?.pageUrl ?? "";
+        case "utm_source": return utm.utm_source ?? "";
+        case "utm_campaign": return utm.utm_campaign ?? "";
+        default: return "";
+      }
+    }),
+  );
+}
+
+// ---------- Écriture (fin de feuille ou en haut, sous l'en-tête) ----------
+
+async function sheetIdOf(c: GoogleConnection, spreadsheetId: string, title: string): Promise<number> {
+  const json = await sheetsFetch(c, `${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`);
+  const s = (json.sheets ?? []).find((x: any) => x.properties.title === title);
+  if (!s) throw new SheetsApiError(`Onglet « ${title} » introuvable (renommé ou supprimé ?)`, 400, false);
+  return Number(s.properties.sheetId);
+}
+
+async function writeRows(c: GoogleConnection, spreadsheetId: string, title: string, rows: (string | number)[][], atTop: boolean): Promise<string | null> {
+  if (atTop) {
+    const sheetId = await sheetIdOf(c, spreadsheetId, title);
+    await sheetsFetch(c, `${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+      method: "POST",
+      body: JSON.stringify({ requests: [{ insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + rows.length }, inheritFromBefore: false } }] }),
+    });
+    const range = `${quoteSheet(title)}!A2`;
+    const json = await sheetsFetch(c, `${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`, {
+      method: "PUT",
+      body: JSON.stringify({ values: rows, majorDimension: "ROWS" }),
+    });
+    return json.updatedRange ?? null;
+  }
+  const json = await sheetsFetch(c, `${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteSheet(title)}!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+    method: "POST",
+    body: JSON.stringify({ values: rows, majorDimension: "ROWS" }),
   });
+  return json.updates?.updatedRange ?? null;
 }
 
 // ---------- Synchronisation (travail de file) ----------
@@ -343,42 +391,31 @@ export async function syncSubmissionToSheet(shopId: string, submissionId: string
   };
 
   try {
-    const headers = await readHeaders(c, c.spreadsheet_id, c.sheet_title);
-    const missing = c.mapping.filter((m) => !headers.some((h) => h.toLowerCase() === m.header.trim().toLowerCase()));
-    if (missing.length) {
-      throw new PermanentJobError(`Colonnes absentes dans la feuille : ${missing.map((m) => m.header).join(", ")}`);
-    }
+    const columns = columnsOf(c);
     // Après une tentative incertaine, vérifier que la commande n'a pas déjà été écrite (anti-doublon).
-    if (sync!.attempts > 1 && sub.shopify_order_name) {
-      const keyMap = c.mapping.find((m) => m.source === "order_name");
-      const idx = keyMap ? headers.findIndex((h) => h.toLowerCase() === keyMap.header.toLowerCase()) : -1;
-      if (idx >= 0) {
-        const col = columnLetter(idx);
-        const json = await sheetsFetch(c, `${encodeURIComponent(c.spreadsheet_id)}/values/${encodeURIComponent(`${quoteSheet(c.sheet_title)}!${col}:${col}`)}`);
-        const found = ((json.values ?? []) as string[][]).some((r) => String(r[0] ?? "") === sub.shopify_order_name);
-        if (found) {
-          await sql()`UPDATE sheet_syncs SET status = 'synced', synced_at = now(), last_error = NULL, updated_at = now() WHERE id = ${sync!.id}`;
-          return "déjà présente dans la feuille";
-        }
+    const keyIdx = columns.indexOf("order_name");
+    if (sync!.attempts > 1 && sub.shopify_order_name && keyIdx >= 0) {
+      const col = columnLetter(keyIdx);
+      const json = await sheetsFetch(c, `${encodeURIComponent(c.spreadsheet_id)}/values/${encodeURIComponent(`${quoteSheet(c.sheet_title)}!${col}:${col}`)}`);
+      const found = ((json.values ?? []) as string[][]).some((r) => String(r[0] ?? "") === sub.shopify_order_name);
+      if (found) {
+        await sql()`UPDATE sheet_syncs SET status = 'synced', synced_at = now(), last_error = NULL, updated_at = now() WHERE id = ${sync!.id}`;
+        return "déjà présente dans la feuille";
       }
     }
-    const rows = buildRows(sub, c.mapping, headers, c.row_mode, shop!);
-    const json = await sheetsFetch(
-      c,
-      `${encodeURIComponent(c.spreadsheet_id)}/values/${encodeURIComponent(`${quoteSheet(c.sheet_title)}!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
-      { method: "POST", body: JSON.stringify({ values: rows, majorDimension: "ROWS" }) },
-    );
-    await sql()`UPDATE sheet_syncs SET status = 'synced', updated_range = ${json.updates?.updatedRange ?? null}, synced_at = now(),
+    const rows = buildRows(sub, columns, c.row_mode, shop!);
+    const range = await writeRows(c, c.spreadsheet_id, c.sheet_title, rows, c.insert_at_top);
+    await sql()`UPDATE sheet_syncs SET status = 'synced', updated_range = ${range}, synced_at = now(),
       last_error = NULL, updated_at = now() WHERE id = ${sync!.id}`;
     await sql()`UPDATE google_connections SET last_error = NULL WHERE shop_id = ${shopId} AND last_error IS NOT NULL`;
-    return json.updates?.updatedRange ?? "ok";
+    return range ?? "ok";
   } catch (e) {
     if (e instanceof GoogleAuthRevoked || e instanceof PermanentJobError) {
       await fail("action_required", e);
       throw new PermanentJobError(errMsg(e));
     }
     if (e instanceof SheetsApiError && !e.retryable) {
-      const hint = e.status === 404 ? "Fichier introuvable (supprimé ?)" : e.status === 400 ? "Feuille introuvable (renommée ?)" : e.status === 403 ? "Accès refusé au fichier" : "";
+      const hint = e.status === 404 ? "Fichier introuvable (supprimé ?)" : e.status === 400 ? "Onglet introuvable (renommé ?)" : e.status === 403 ? "Accès refusé au fichier" : "";
       await fail("action_required", new Error(`${hint} ${e.message}`.trim()));
       throw new PermanentJobError(`${hint} ${e.message}`.trim());
     }
@@ -387,15 +424,23 @@ export async function syncSubmissionToSheet(shopId: string, submissionId: string
   }
 }
 
-export function columnLetter(index: number): string {
-  let n = index + 1;
-  let s = "";
-  while (n > 0) {
-    const r = (n - 1) % 26;
-    s = String.fromCharCode(65 + r) + s;
-    n = Math.floor((n - 1) / 26);
+/** Commandes abandonnées : une ligne dans l'onglet dédié (colonnes fixes). */
+export const ABANDONED_HEADERS = ["Date et heure", "Nom", "Téléphone", "E-mail", "ID produit", "Quantité", "Statut", "Consentement"];
+
+export async function syncAbandonedToSheet(shopId: string, abandonedId: string): Promise<string> {
+  const c = await getConnection(shopId);
+  if (!c || !c.enabled || !c.spreadsheet_id || !c.abandoned_sheet_title) return "désactivé";
+  const [a] = await sql()<{ name: string | null; phone_e164: string | null; email: string | null; product_id: string | null; quantity: number | null; status: string; consent: boolean; last_activity_at: Date }[]>`
+    SELECT name, phone_e164, email, product_id, quantity, status, consent, last_activity_at FROM abandoned WHERE id = ${abandonedId} AND shop_id = ${shopId}`;
+  if (!a) return "introuvable";
+  const [shop] = await sql()<ShopRow[]>`SELECT * FROM shops WHERE id = ${shopId}`;
+  const row = [formatDate(a.last_activity_at, shop?.timezone ?? null), a.name ?? "", a.phone_e164 ?? "", a.email ?? "", a.product_id ?? "", a.quantity ?? "", "Abandonnée", a.consent ? "oui" : "non"];
+  try {
+    return (await writeRows(c, c.spreadsheet_id, c.abandoned_sheet_title, [row], c.insert_at_top)) ?? "ok";
+  } catch (e) {
+    if (e instanceof GoogleAuthRevoked || (e instanceof SheetsApiError && !e.retryable)) throw new PermanentJobError(errMsg(e));
+    throw e;
   }
-  return s;
 }
 
 /** Relance les synchronisations en attente d'intervention (après correction ou reconnexion). */

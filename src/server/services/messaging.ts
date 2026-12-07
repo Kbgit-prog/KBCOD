@@ -122,7 +122,7 @@ export async function createOtpChallenge(
     challengeId = row!.id;
     await sql()`UPDATE otp_challenges SET code_hash = ${hashCode(challengeId, code)} WHERE id = ${challengeId}`;
   }
-  await sendMessage(shopId, settings, o.channel, phoneE164, renderTemplate(o.template, { code, shop_name: shopName }), "otp");
+  await sendMessage(shopId, settings, o.channel, phoneE164, renderTemplate(o.template, { code, otp: code, shop_name: shopName, store_name: settings.providers.storeName || shopName }), "otp");
   return { challengeId };
 }
 

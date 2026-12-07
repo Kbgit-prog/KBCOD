@@ -76,11 +76,37 @@ export const postPurchaseSchema = z.object({
 });
 export type PostPurchase = z.infer<typeof postPurchaseSchema>;
 
-export const OFFER_TYPES = ["quantity", "upsell", "downsell", "post_purchase"] as const;
+/** Pack : plusieurs produits vendus ensemble à prix réduit (remplace le produit seul quand il est choisi). */
+export const bundleItemSchema = z.object({
+  productId: z.string().regex(/^\d{1,20}$/),
+  variantId: z.string().regex(/^\d{1,20}$/),
+  quantity: z.number().int().min(1).max(99).default(1),
+  title: shortText.default(""),
+  imageUrl: z.string().url().max(2000).or(z.literal("")).default(""),
+  /** Affichage uniquement ; le serveur relit toujours le prix. */
+  displayPrice: z.number().int().min(0).nullable().default(null),
+});
+
+export const bundleSchema = z.object({
+  triggerProductIds: idList,
+  title: shortText.default("Pack complet"),
+  subtitle: shortText.default(""),
+  badge: shortText.default("Meilleure offre"),
+  items: z.array(bundleItemSchema).min(1).max(10),
+  discountType: discountTypeSchema.default("percentage"),
+  value: z.number().min(0).max(1_000_000_000).default(10),
+  preselected: z.boolean().default(false),
+  imageUrl: z.string().url().max(2000).or(z.literal("")).default(""),
+  freeShipping: z.boolean().default(false),
+});
+export type Bundle = z.infer<typeof bundleSchema>;
+
+export const OFFER_TYPES = ["quantity", "bundle", "upsell", "downsell", "post_purchase"] as const;
 export type OfferType = (typeof OFFER_TYPES)[number];
 
 export const offerConfigSchemas = {
   quantity: quantityOfferSchema,
+  bundle: bundleSchema,
   upsell: upsellSchema,
   downsell: downsellSchema,
   post_purchase: postPurchaseSchema,

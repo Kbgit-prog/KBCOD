@@ -4,7 +4,7 @@ import { registerJob } from "./jobs";
 import { sendStage, type Stage } from "./meta";
 import { notifyOrder, type NotifyKind } from "./notify";
 import { reconcileSubmission } from "./orders";
-import { syncSubmissionToSheet } from "./sheets";
+import { syncAbandonedToSheet, syncSubmissionToSheet } from "./sheets";
 import { shopSettings, type ShopRow } from "./shops";
 
 let registered = false;
@@ -17,6 +17,7 @@ export function registerAllJobs(): void {
   registerJob("notify.order", (j) => notifyOrder(j.shop_id!, j.payload.submissionId, j.payload.kind as NotifyKind));
   registerJob("order.reconcile", (j) => reconcileSubmission(j.shop_id!, j.payload.submissionId));
   registerJob("abandoned.check", (j) => checkAbandoned(j.shop_id!, j.payload.id));
+  registerJob("sheets.abandoned", (j) => syncAbandonedToSheet(j.shop_id!, j.payload.id));
 }
 
 /** Purge selon les durées de conservation (exécutée par le cron). */

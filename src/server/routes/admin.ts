@@ -397,7 +397,9 @@ admin.get("/google", async (c) => {
           spreadsheetId: conn.spreadsheet_id,
           spreadsheetTitle: conn.spreadsheet_title,
           sheetTitle: conn.sheet_title,
-          mapping: conn.mapping.length ? conn.mapping : sheets.defaultMapping(),
+          columns: sheets.columnsOf(conn),
+          insertAtTop: conn.insert_at_top,
+          abandonedSheetTitle: conn.abandoned_sheet_title,
           rowMode: conn.row_mode,
           enabled: conn.enabled,
           includeBlocked: conn.include_blocked,
@@ -445,15 +447,18 @@ admin.put("/google/config", async (c) => {
       spreadsheetTitle: z.string().max(300),
       sheetTitle: z.string().max(200),
       sheetId: z.string().max(30).nullable().optional(),
-      mapping: sheets.mappingSchema,
+      columns: sheets.columnsSchema,
       rowMode: z.enum(["order", "product"]),
       enabled: z.boolean(),
       includeBlocked: z.boolean().default(false),
+      insertAtTop: z.boolean().default(false),
+      abandonedSheetTitle: z.string().max(200).nullable().default(null),
     })
     .parse(await c.req.json());
   const updated = await sql()`UPDATE google_connections SET spreadsheet_id = ${body.spreadsheetId}, spreadsheet_title = ${body.spreadsheetTitle},
-    sheet_title = ${body.sheetTitle}, sheet_id = ${body.sheetId ?? null}, mapping = ${sql().json(body.mapping)}, row_mode = ${body.rowMode},
-    enabled = ${body.enabled}, include_blocked = ${body.includeBlocked}, updated_at = now() WHERE shop_id = ${shop.id} RETURNING shop_id`;
+    sheet_title = ${body.sheetTitle}, sheet_id = ${body.sheetId ?? null}, columns = ${sql().json(body.columns)}, row_mode = ${body.rowMode},
+    enabled = ${body.enabled}, include_blocked = ${body.includeBlocked}, insert_at_top = ${body.insertAtTop},
+    abandoned_sheet_title = ${body.abandonedSheetTitle || null}, updated_at = now() WHERE shop_id = ${shop.id} RETURNING shop_id`;
   if (!updated.length) return c.json({ error: "Connectez d'abord un compte Google" }, 422);
   await audit(shop.id, "google.config");
   return c.json({ ok: true });
@@ -548,7 +553,7 @@ admin.get("/export", async (c) => {
     offers: offers.map((o) => ({ type: o.type, name: o.name, active: o.active, priority: o.priority, config: o.config })),
     pixels,
     settings,
-    google: g ? { mapping: g.mapping, rowMode: g.row_mode, sheetTitle: g.sheet_title } : null,
+    google: g ? { columns: sheets.columnsOf(g), rowMode: g.row_mode, sheetTitle: g.sheet_title, insertAtTop: g.insert_at_top } : null,
     note: "Les jetons (Shopify, Google, Meta CAPI, SMS, WhatsApp) ne sont jamais exportés.",
   });
 });

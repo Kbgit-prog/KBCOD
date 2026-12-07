@@ -1,4 +1,5 @@
 import type {
+  Bundle,
   DiscountCode,
   Downsell,
   PublicOffer,
@@ -27,6 +28,8 @@ export interface QuoteInput {
   variantId: string;
   quantity: number;
   tierId?: string | null;
+  /** Pack choisi : remplace le produit seul par les articles du pack. */
+  bundleId?: string | null;
   upsellIds?: string[];
   downsellId?: string | null;
   shippingRateId?: string | null;
@@ -42,6 +45,8 @@ export interface QuoteContext {
   /** Quantité maximale par commande (antifraude), null = illimité. */
   maxQuantity?: number | null;
   allowOutOfStock?: boolean;
+  /** Frais de paiement à la livraison (montant fixe ajouté au total). */
+  fee?: { label: string; amount: number } | null;
   now?: Date;
 }
 
@@ -63,8 +68,10 @@ export interface Quote {
   discountTotal: number;
   shipping: { id: string; name: string; price: number } | null;
   shippingOptions: { id: string; name: string; description: string; price: number }[];
+  fee: { label: string; amount: number } | null;
   total: number;
   tier: QuantityTier | null;
+  bundle: Bundle | null;
   errors: string[];
 }
 
@@ -113,6 +120,23 @@ export function eligibleShippingRates(
   });
 }
 
+export function findBundles(offers: PublicOffer[], productId: string): PublicOffer<"bundle">[] {
+  return offers.filter((x) => x.type === "bundle" && appliesToProduct((x.config as Bundle).triggerProductIds, productId)) as PublicOffer<"bundle">[];
+}
+
+function discountOn(gross: number, type: string, value: number): number {
+  switch (type) {
+    case "percentage":
+      return pct(gross, value);
+    case "fixed":
+      return Math.min(gross, toMinor(value));
+    case "fixed_price":
+      return Math.max(0, gross - toMinor(value));
+    default:
+      return 0;
+  }
+}
+
 export function findQuantityOffer(offers: PublicOffer[], productId: string): PublicOffer<"quantity"> | null {
   const o = offers.find((x) => x.type === "quantity" && appliesToProduct((x.config as QuantityOffer).productIds, productId));
   return (o as PublicOffer<"quantity">) ?? null;
@@ -132,36 +156,59 @@ export function computeQuote(input: QuoteInput, ctx: QuoteContext): Quote {
   if (!main || main.productId !== input.productId) {
     return emptyQuote(["Variante introuvable pour ce produit"]);
   }
-  if (!main.available && !ctx.allowOutOfStock) errors.push("Produit en rupture de stock");
+  if (!input.bundleId && !main.available && !ctx.allowOutOfStock) errors.push("Produit en rupture de stock");
 
   let quantity = Math.floor(input.quantity);
   let tier: QuantityTier | null = null;
-  const qOffer = findQuantityOffer(ctx.offers, input.productId);
-  if (input.tierId) {
-    const t = qOffer ? (qOffer.config as QuantityOffer).tiers.find((x) => x.id === input.tierId) : undefined;
-    if (!t) errors.push("Offre de quantité invalide");
+  let bundle: Bundle | null = null;
+  if (input.bundleId) {
+    const b = findBundles(ctx.offers, input.productId).find((x) => x.id === input.bundleId);
+    if (!b) errors.push("Pack invalide");
     else {
-      tier = t;
-      quantity = t.quantity;
+      bundle = b.config as Bundle;
+      let gross = 0;
+      for (const it of bundle.items) {
+        const v = ctx.catalog.get(it.variantId);
+        if (!v || v.productId !== it.productId) {
+          errors.push("Produit du pack introuvable");
+          continue;
+        }
+        if (!v.available && !ctx.allowOutOfStock) errors.push("Produit du pack en rupture de stock");
+        lines.push({ variantId: v.variantId, productId: v.productId, title: v.productTitle, variantTitle: v.title, quantity: it.quantity, unitPrice: v.price, kind: "main", sku: v.sku ?? null });
+        gross += v.price * it.quantity;
+      }
+      const d = discountOn(gross, bundle.discountType, bundle.value);
+      if (d > 0) discounts.push({ label: b.name || bundle.title, amount: d, source: `bundle:${b.id}` });
+      const totalQty = bundle.items.reduce((s2, it) => s2 + it.quantity, 0);
+      if (ctx.maxQuantity && totalQty > ctx.maxQuantity) errors.push(`Quantité maximale : ${ctx.maxQuantity}`);
     }
-  }
-  if (!Number.isInteger(quantity) || quantity < 1) errors.push("Quantité invalide");
-  if (ctx.maxQuantity && quantity > ctx.maxQuantity) errors.push(`Quantité maximale : ${ctx.maxQuantity}`);
-  quantity = Math.max(1, quantity);
-
-  lines.push({
-    variantId: main.variantId,
-    productId: main.productId,
-    title: main.productTitle,
-    variantTitle: main.title,
-    quantity,
-    unitPrice: main.price,
-    kind: "main",
-    sku: main.sku ?? null,
-  });
-  if (tier) {
-    const d = tierDiscount(tier, main.price);
-    if (d > 0) discounts.push({ label: tier.title || `Offre x${tier.quantity}`, amount: d, source: `tier:${tier.id}` });
+  } else {
+    const qOffer = findQuantityOffer(ctx.offers, input.productId);
+    if (input.tierId) {
+      const t = qOffer ? (qOffer.config as QuantityOffer).tiers.find((x) => x.id === input.tierId) : undefined;
+      if (!t) errors.push("Offre de quantité invalide");
+      else {
+        tier = t;
+        quantity = t.quantity;
+      }
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) errors.push("Quantité invalide");
+    if (ctx.maxQuantity && quantity > ctx.maxQuantity) errors.push(`Quantité maximale : ${ctx.maxQuantity}`);
+    quantity = Math.max(1, quantity);
+    lines.push({
+      variantId: main.variantId,
+      productId: main.productId,
+      title: main.productTitle,
+      variantTitle: main.title,
+      quantity,
+      unitPrice: main.price,
+      kind: "main",
+      sku: main.sku ?? null,
+    });
+    if (tier) {
+      const d = tierDiscount(tier, main.price);
+      if (d > 0) discounts.push({ label: tier.title || `Offre x${tier.quantity}`, amount: d, source: `tier:${tier.id}` });
+    }
   }
 
   const seenUpsell = new Set<string>();
@@ -233,7 +280,7 @@ export function computeQuote(input: QuoteInput, ctx: QuoteContext): Quote {
 
   const eligible = eligibleShippingRates(ctx.shippingRates, afterDiscounts, input.country);
   const priceOf = (r: ShippingRate) =>
-    tier?.freeShipping || (r.freeAbove !== null && afterDiscounts >= r.freeAbove) ? 0 : r.price;
+    tier?.freeShipping || bundle?.freeShipping || (r.freeAbove !== null && afterDiscounts >= r.freeAbove) ? 0 : r.price;
   const shippingOptions = eligible.map((r) => ({ id: r.id, name: r.name, description: r.description, price: priceOf(r) }));
   let shipping: Quote["shipping"] = null;
   if (shippingOptions.length) {
@@ -244,12 +291,13 @@ export function computeQuote(input: QuoteInput, ctx: QuoteContext): Quote {
     errors.push("Mode de livraison indisponible");
   }
 
-  const total = Math.max(0, afterDiscounts + (shipping?.price ?? 0));
-  return { lines, subtotal, discounts, discountTotal, shipping, shippingOptions, total, tier, errors };
+  const fee = ctx.fee && ctx.fee.amount > 0 ? ctx.fee : null;
+  const total = Math.max(0, afterDiscounts + (shipping?.price ?? 0) + (fee?.amount ?? 0));
+  return { lines, subtotal, discounts, discountTotal, shipping, shippingOptions, fee, total, tier, bundle, errors };
 }
 
 function emptyQuote(errors: string[]): Quote {
-  return { lines: [], subtotal: 0, discounts: [], discountTotal: 0, shipping: null, shippingOptions: [], total: 0, tier: null, errors };
+  return { lines: [], subtotal: 0, discounts: [], discountTotal: 0, shipping: null, shippingOptions: [], fee: null, total: 0, tier: null, bundle: null, errors };
 }
 
 /** Formatage selon le format monétaire Shopify (ex. "{{amount_no_decimals_with_space_separator}} FCFA"). */
@@ -283,4 +331,17 @@ export function formatMoney(minor: number, format = "{{amount}}"): string {
         return fmt(value, 2, ",", ".");
     }
   });
+}
+
+/** Le COD est-il proposé pour ce produit et ce montant (réglages « Visibilité ») ? */
+export function codAvailable(
+  v: { products: "all" | "selected" | "excluded"; productIds: string[]; minTotal: number | null; maxTotal: number | null },
+  productId: string,
+  total: number | null,
+): boolean {
+  if (v.products === "selected" && !v.productIds.includes(productId)) return false;
+  if (v.products === "excluded" && v.productIds.includes(productId)) return false;
+  if (total !== null && v.minTotal !== null && total < v.minTotal) return false;
+  if (total !== null && v.maxTotal !== null && total > v.maxTotal) return false;
+  return true;
 }

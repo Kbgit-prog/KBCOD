@@ -49,7 +49,9 @@ describe("Moteur de commandes COD", () => {
     expect(input.lineItems[0]).toMatchObject({ variantId: "gid://shopify/ProductVariant/11", quantity: 2, priceSet: { shopMoney: { amount: "15000.00" } } });
     expect(input.transactions[0]).toMatchObject({ kind: "SALE", status: "PENDING" });
     expect(input.phone).toBe("+2250707070707");
-    expect(input.shippingAddress).toMatchObject({ firstName: "Awa", lastName: "Koné", city: "Abidjan", address1: "Cocody Angré", countryCode: "CI" });
+    expect(input.shippingAddress).toMatchObject({ firstName: "Awa", lastName: "Koné", address1: "Cocody Angré", countryCode: "CI" });
+    // La ville est masquée dans le formulaire par défaut : un champ masqué n'est jamais collecté.
+    expect(input.shippingAddress.city).toBeUndefined();
     expect(input.sourceIdentifier).toMatch(/^kbcod-/);
     if (r.ok && r.status === "created") {
       expect(r.total).toBe(3_000_000);

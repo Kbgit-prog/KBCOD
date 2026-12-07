@@ -51,6 +51,7 @@ export async function checkAbandoned(shopId: string, id: string): Promise<string
   }
   await sql()`UPDATE abandoned SET status = 'abandoned' WHERE id = ${id} AND shop_id = ${shopId}`;
   await bumpStat(shopId, row.form_id, "abandoned");
+  await enqueue("sheets.abandoned", `sheets-abandoned:${id}`, { id }, { shopId });
   const n = settings.notifications.abandoned;
   if (n.enabled && row.consent && row.phone_e164) {
     try {

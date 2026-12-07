@@ -1,5 +1,5 @@
 import type { SubmitPayload, SubmitResponse } from "../../shared/api-types";
-import { computeQuote, fromMinor, type Quote } from "../../shared/pricing";
+import { codAvailable, computeQuote, fromMinor, type Quote } from "../../shared/pricing";
 import { appliesToProduct, type PostPurchase } from "../../shared/offers-schema";
 import { sql, type Sql } from "../db";
 import { signToken } from "../lib/crypto";
@@ -56,6 +56,19 @@ export const ORDER_LOOKUP_QUERY = `#graphql
     orders(first: 1, query: $q) { nodes { id name statusPageUrl } }
   }`;
 
+/** Variantes à relire dans Shopify pour les upsells et le pack choisis. */
+export function offerVariantIds(
+  offers: Awaited<ReturnType<typeof activeOffers>>,
+  p: { upsellIds: string[]; bundleId?: string | null },
+): string[] {
+  const ids: string[] = [];
+  for (const o of offers) {
+    if (o.type === "upsell" && p.upsellIds.includes(o.id)) ids.push((o.config as { variantId: string }).variantId);
+    if (o.type === "bundle" && o.id === p.bundleId) for (const it of (o.config as { items: { variantId: string }[] }).items) ids.push(it.variantId);
+  }
+  return ids;
+}
+
 export function sourceIdentifier(submissionId: string): string {
   return `kbcod-${submissionId}`;
 }
@@ -86,6 +99,7 @@ export function buildOrderInput(args: {
     lastName: c.lastName ?? c.firstName ?? undefined,
     address1: c.address1 ?? c.city ?? undefined,
     address2: c.address2 ?? undefined,
+    company: c.company ?? undefined,
     city: c.city ?? undefined,
     province: c.province ?? undefined,
     zip: c.zip ?? undefined,
@@ -96,12 +110,17 @@ export function buildOrderInput(args: {
     { key: "Formulaire", value: args.formName },
     ...c.extra.map((e) => ({ key: e.label.slice(0, 100), value: e.value.slice(0, 1000) })),
   ];
+  const lineItems: Record<string, unknown>[] = quote.lines.map((l) => ({
+    variantId: gid("ProductVariant", l.variantId),
+    quantity: l.quantity,
+    priceSet: money(l.unitPrice, currency),
+  }));
+  if (quote.fee) {
+    // Frais COD : ligne sans produit, non expédiée, non taxée.
+    lineItems.push({ title: quote.fee.label, quantity: 1, priceSet: money(quote.fee.amount, currency), requiresShipping: false, taxable: false });
+  }
   const order: Record<string, unknown> = {
-    lineItems: quote.lines.map((l) => ({
-      variantId: gid("ProductVariant", l.variantId),
-      quantity: l.quantity,
-      priceSet: money(l.unitPrice, currency),
-    })),
+    lineItems,
     financialStatus: "PENDING",
     currency,
     phone: c.phone ?? undefined,
@@ -240,6 +259,7 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
   const shop = await getShopByDomain(payload.shop);
   if (!shop || shop.uninstalled_at) return { ok: false, status: "error", message: "Boutique non configurée" };
   const settings = shopSettings(shop);
+  if (!settings.general.formEnabled) return { ok: false, status: "error", message: "Les commandes sont momentanément suspendues." };
 
   let form: FormRow | null = await getForm(shop.id, payload.formId);
   if (!form || !form.active) form = await resolveForm(shop.id, payload.productId);
@@ -277,16 +297,14 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
   // 3. Prix et disponibilité faisant foi, relus depuis Shopify.
   const client = await shopClient(shop);
   const offers = await activeOffers(shop.id);
-  const upsellVariantIds = offers
-    .filter((o) => o.type === "upsell" && payload.upsellIds.includes(o.id))
-    .map((o) => (o.config as { variantId: string }).variantId);
-  const catalog = await loadVariants(client, [payload.variantId, ...upsellVariantIds]);
+  const catalog = await loadVariants(client, [payload.variantId, ...offerVariantIds(offers, payload)]);
   const quote = computeQuote(
     {
       productId: payload.productId,
       variantId: payload.variantId,
       quantity: payload.quantity,
       tierId: payload.tierId,
+      bundleId: payload.bundleId,
       upsellIds: payload.upsellIds,
       downsellId: payload.downsellId,
       shippingRateId: payload.shippingRateId,
@@ -299,11 +317,15 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
       shippingRates: settings.orders.shippingRates,
       discountCodes: settings.orders.discountCodes,
       allowOutOfStock: settings.orders.allowOutOfStock || form.config.settings.outOfStock === "allow",
+      fee: settings.general.codFee.enabled ? { label: settings.general.codFee.label, amount: settings.general.codFee.amount } : null,
     },
   );
+  if (!codAvailable(settings.visibility, payload.productId, quote.total)) {
+    return { ok: false, status: "invalid", message: "Le paiement à la livraison n'est pas disponible pour cette commande." };
+  }
   if (quote.errors.length) {
     const outOfStock = quote.errors.some((e) => e.includes("rupture"));
-    return { ok: false, status: "invalid", message: outOfStock ? m.outOfStock : quote.errors.join(". ") };
+    return { ok: false, status: "invalid", message: outOfStock ? m.soldOut : quote.errors.join(". ") };
   }
   const totalQty = quote.lines.reduce((s, l) => s + l.quantity, 0);
 
@@ -323,6 +345,7 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
         honeypot: payload.hp,
         elapsedMs: payload.elapsedMs,
         quantity: totalQty,
+        raw: { phoneE164: customer.phone, email: customer.email, ip: ctx.ip, zip: customer.zip, defaultCountry: form.config.settings.defaultCountry },
       },
       { blocked: m.blocked, limitReached: m.limitReached },
       tx,
@@ -340,16 +363,17 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
       fbc: payload.tracking.fbc,
       ttclid: payload.tracking.ttclid,
       pageUrl: payload.tracking.pageUrl,
+      utm: payload.tracking.utm,
       ip: ctx.ip,
       flagged: decision.action === "flag",
       reasons: decision.reasons,
     };
     const rows = await tx<SubmissionRow[]>`
       INSERT INTO submissions (id, shop_id, form_id, status, phone_e164, phone_hash, ip_hash, device_hash, email_hash,
-        customer, fields, quote, currency, total_minor, client, error, attempts)
+        customer, fields, quote, currency, total_minor, client, error, attempts, utm)
       VALUES (${payload.submissionId}, ${shop.id}, ${form!.id}, ${status}, ${customer.phone}, ${identity.phoneHash}, ${identity.ipHash},
         ${identity.deviceHash}, ${identity.emailHash}, ${tx.json(customer as any)}, ${tx.json(v.values as any)}, ${tx.json(quote as any)},
-        ${shop.currency}, ${quote.total}, ${tx.json(client as any)}, ${status === "blocked" ? decision.message : null}, 1)
+        ${shop.currency}, ${quote.total}, ${tx.json(client as any)}, ${status === "blocked" ? decision.message : null}, 1, ${tx.json(payload.tracking.utm as any)})
       ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, customer = EXCLUDED.customer, fields = EXCLUDED.fields,
         quote = EXCLUDED.quote, total_minor = EXCLUDED.total_minor, client = EXCLUDED.client, error = EXCLUDED.error,
         phone_e164 = EXCLUDED.phone_e164, phone_hash = EXCLUDED.phone_hash, attempts = submissions.attempts + 1, updated_at = now()
@@ -380,12 +404,12 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
     if (!customer.phone) return { ok: false, status: "invalid", message: m.invalidPhone };
     if (payload.otp) {
       verified = await verifyOtp(shop.id, settings, payload.submissionId, customer.phone, payload.otp.challengeId, payload.otp.code);
-      if (!verified) return { ok: false, status: "otp_required", challengeId: payload.otp.challengeId, phoneMasked: maskPhone(customer.phone), message: m.otpInvalid };
+      if (!verified) return { ok: false, status: "otp_required", challengeId: payload.otp.challengeId, phoneMasked: maskPhone(customer.phone), message: settings.otp.texts.invalid };
       await sql()`UPDATE submissions SET status = 'processing', verified_phone = true, updated_at = now() WHERE id = ${payload.submissionId} AND shop_id = ${shop.id}`;
     } else {
       try {
         const { challengeId } = await createOtpChallenge(shop.id, shop.name ?? "", settings, payload.submissionId, customer.phone);
-        return { ok: false, status: "otp_required", challengeId, phoneMasked: maskPhone(customer.phone), message: m.otpText };
+        return { ok: false, status: "otp_required", challengeId, phoneMasked: maskPhone(customer.phone), message: settings.otp.texts.description };
       } catch (e) {
         if (e instanceof MessagingNotConfigured) {
           // OTP activé mais aucun fournisseur : la commande est créée et signalée plutôt que perdue.

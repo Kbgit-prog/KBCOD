@@ -59,7 +59,7 @@ const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta n
   await page.evaluate("(() => { const orig = window.fbq; window.__fbq = []; window.fbq = Object.assign(function () { window.__fbq.push([].slice.call(arguments)); }, orig); })()");
   await page.screenshot({ path: `${SP}/sf-1-page.png` });
   const hidden = await page.evaluate("getComputedStyle(document.querySelector('.shopify-payment-button')).display");
-  await page.click(".kbcod-auto .kb-root > button.kb-btn");
+  await page.click(".kbcod-auto .kb-wrap > button.kb-btn");
   await page.waitForTimeout(300);
   await page.click('.kbcod-auto label:has-text("2 articles")');
   await page.click(".kbcod-auto button[type=submit]");
@@ -67,7 +67,6 @@ const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta n
   await page.screenshot({ path: `${SP}/sf-2-errors.png` });
   await page.fill(".kbcod-auto input[name=full_name]", "Awa Koné");
   await page.fill(".kbcod-auto input[name=phone]", "07 07 07 07 07");
-  await page.fill(".kbcod-auto input[name=city]", "Abidjan");
   await page.fill(".kbcod-auto input[name=address]", "Cocody");
   await page.screenshot({ path: `${SP}/sf-3-filled.png` });
   await page.waitForTimeout(2600);
