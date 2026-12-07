@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { newRecoveryToken, recoveryLink } from "../services/abandoned";
 import { themeEmbedStatus } from "../services/theme";
 import { z } from "zod";
 import { OFFER_TYPES } from "../../shared/offers-schema";
@@ -25,7 +26,7 @@ import {
   updateShopSettings,
   type ShopRow,
 } from "../services/shops";
-import { statsSummary } from "../services/stats";
+import { statsDetailed, statsSummary } from "../services/stats";
 import { verifySessionToken } from "../shopify/session-token";
 import { ShopifyApiError } from "../shopify/graphql";
 import type { AppEnv } from "./util";
@@ -113,6 +114,11 @@ admin.get("/bootstrap", async (c) => {
 admin.get("/stats", async (c) => {
   const days = Math.min(Math.max(Number(c.req.query("days") ?? 30), 1), 365);
   return c.json(await statsSummary(S(c).id, days));
+});
+
+admin.get("/stats/detailed", async (c) => {
+  const days = Math.min(Math.max(Number(c.req.query("days") ?? 30), 1), 365);
+  return c.json(await statsDetailed(S(c).id, days));
 });
 
 // ---------- Formulaires ----------
@@ -370,6 +376,15 @@ admin.post("/abandoned/:id/status", async (c) => {
 });
 
 // ---------- File de travaux ----------
+
+admin.post("/abandoned/:id/link", async (c) => {
+  const shop = S(c);
+  const [row] = await sql()<{ recovery_token: string; product_id: string | null }[]>`
+    UPDATE abandoned SET recovery_token = COALESCE(recovery_token, ${newRecoveryToken()})
+    WHERE id = ${c.req.param("id")} AND shop_id = ${shop.id} RETURNING recovery_token, product_id`;
+  if (!row) return c.json({ error: "Introuvable" }, 404);
+  return c.json({ url: await recoveryLink(shop, row.product_id, row.recovery_token) });
+});
 
 admin.get("/jobs", async (c) => {
   const status = c.req.query("status");

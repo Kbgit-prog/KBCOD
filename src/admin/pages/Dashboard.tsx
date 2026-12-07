@@ -1,85 +1,213 @@
-import { Badge, Card, ErrorBanner, Loading, money, statusBadge, date, useLoad } from "../components/ui";
+import { Section } from "../components/kit";
+import { Badge, Loading, date, money, statusBadge, useLoad } from "../components/ui";
 import type { PageProps } from "../lib/types";
 
 interface Stats {
   totals: Record<string, { count: number; amount: number }>;
   conversionRate: number | null;
-  openConversionRate: number | null;
   averageOrderValue: number | null;
 }
 
 export function Dashboard({ boot, go }: PageProps) {
-  const stats = useLoad<Stats>("/stats?days=30");
+  const stats = useLoad<Stats>("/stats?days=7");
   const recent = useLoad<any[]>("/submissions");
   const pixels = useLoad<any[]>("/pixels");
+  const offers = useLoad<any[]>("/offers");
+  const forms = useLoad<{ version: number }[]>("/forms");
+  const theme = useLoad<{ theme: string | null; enabled: boolean | null; error?: string }>("/theme/status");
   const cur = boot.shop.currency;
   const t = stats.data?.totals ?? {};
-  const pct = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${(v * 100).toFixed(1)} %`);
   const embedUrl = `https://${boot.shop.domain}/admin/themes/current/editor?context=apps&activateAppId=${boot.shop.appClientId}/app-embed`;
   const a = boot.alerts;
+  const s = boot.settings;
+  const steps: { done: boolean; title: string; text: string; action: JSX.Element }[] = [
+    {
+      done: theme.data?.enabled === true,
+      title: "Activer KB COD dans votre thème",
+      text:
+        theme.data?.enabled === true
+          ? `Activé sur le thème « ${theme.data.theme} ».`
+          : theme.data?.enabled === false
+            ? `Non activé sur le thème « ${theme.data.theme} ». Cliquez, activez « KB COD Manager » puis Enregistrer.`
+            : "Ouvrez l'éditeur de thème, activez « KB COD Manager » dans Intégrations d'applications, puis Enregistrer.",
+      action: (
+        <a className="btn sm primary" href={embedUrl} target="_top">
+          Activer
+        </a>
+      ),
+    },
+    {
+      done: (forms.data ?? []).some((f) => f.version > 1),
+      title: "Personnaliser le formulaire",
+      text: "Champs, couleurs, bouton d'achat, pays.",
+      action: (
+        <button className="btn sm" onClick={() => go("forms")}>
+          Ouvrir le créateur
+        </button>
+      ),
+    },
+    {
+      done: (offers.data ?? []).some((o) => o.active),
+      title: "Créer une offre (facultatif)",
+      text: "Remises de quantité, packs, upsells : augmentez le panier moyen.",
+      action: (
+        <button className="btn sm" onClick={() => go("offers")}>
+          Créer une offre
+        </button>
+      ),
+    },
+    {
+      done: boot.google?.status === "connected" && Boolean(boot.google.sheet_title),
+      title: "Connecter Google Sheets",
+      text: "Recevez chaque commande dans votre feuille de confirmation.",
+      action: (
+        <button className="btn sm" onClick={() => go("integrations:sheets")}>
+          Connecter
+        </button>
+      ),
+    },
+    {
+      done: (pixels.data ?? []).some((p) => p.enabled),
+      title: "Ajouter vos pixels publicitaires",
+      text: "Meta, TikTok, Snapchat… pour mesurer vos pubs.",
+      action: (
+        <button className="btn sm" onClick={() => go("integrations:pixels")}>
+          Ajouter
+        </button>
+      ),
+    },
+    {
+      done: s.fraud.enabled,
+      title: "Protection contre les fausses commandes",
+      text: "Limites par téléphone/IP, blocages, OTP.",
+      action: (
+        <button className="btn sm" onClick={() => go("settings:fraud")}>
+          Régler
+        </button>
+      ),
+    },
+  ];
+  const done = steps.filter((x) => x.done).length;
   return (
     <>
-      {a.uncertain > 0 && <div className="banner warn">{a.uncertain} commande(s) au statut incertain : réconciliation automatique en cours. <button className="btn sm" onClick={() => go("orders")}>Voir</button></div>}
-      {a.sheets > 0 && <div className="banner err">{a.sheets} synchronisation(s) Google Sheets en échec. <button className="btn sm" onClick={() => go("sheets")}>Corriger</button></div>}
-      {a.meta > 0 && <div className="banner err">{a.meta} événement(s) Meta en échec (7 jours). <button className="btn sm" onClick={() => go("tracking")}>Diagnostiquer</button></div>}
-      {boot.google?.status === "revoked" && <div className="banner err">Connexion Google expirée ou révoquée : reconnectez votre compte.</div>}
-      <Card title="Mise en route">
-        <ol className="steps">
-          <li>
-            Activez l'intégration dans votre thème :{" "}
-            <a className="btn sm" href={embedUrl} target="_top">
-              Activer « KB COD Manager » (App embed)
-            </a>{" "}
-            <span className="muted small">ou ajoutez le bloc « Formulaire COD » dans la section produit.</span>
-          </li>
-          <li>
-            Personnalisez votre formulaire : <button className="btn sm" onClick={() => go("forms")}>Constructeur</button>
-          </li>
-          <li>
-            Google Sheets : {boot.google?.status === "connected" ? <Badge tone="ok">{boot.google.sheet_title ? `→ ${boot.google.sheet_title}` : "connecté, feuille à choisir"}</Badge> : <button className="btn sm" onClick={() => go("sheets")}>Connecter</button>}
-          </li>
-          <li>
-            Meta Pixel / CAPI : {pixels.data?.some((p) => p.provider === "meta" && p.hasToken) ? <Badge tone="ok">configuré</Badge> : <button className="btn sm" onClick={() => go("tracking")}>Configurer</button>}
-          </li>
-          <li>
-            Antifraude : <Badge tone={boot.settings.fraud.enabled ? "ok" : "warn"}>{boot.settings.fraud.enabled ? "actif" : "désactivé"}</Badge>
-          </li>
-        </ol>
-      </Card>
-      <Card title="30 derniers jours">
-        <ErrorBanner error={stats.error} />
-        <div className="grid3">
-          <div className="kpi"><span className="muted">Commandes</span><b>{t.orders?.count ?? 0}</b></div>
-          <div className="kpi"><span className="muted">Chiffre d'affaires (COD, non encaissé)</span><b>{money(t.orders?.amount ?? 0, cur)}</b></div>
-          <div className="kpi"><span className="muted">Panier moyen</span><b>{money(stats.data?.averageOrderValue ?? null, cur)}</b></div>
-          <div className="kpi"><span className="muted">Affichages du formulaire</span><b>{t.form_view?.count ?? 0}</b></div>
-          <div className="kpi"><span className="muted">Conversion (commandes / affichages)</span><b>{pct(stats.data?.conversionRate)}</b></div>
-          <div className="kpi"><span className="muted">Conversion après ouverture popup</span><b>{pct(stats.data?.openConversionRate)}</b></div>
-          <div className="kpi"><span className="muted">Commandes bloquées</span><b>{t.blocked?.count ?? 0}</b></div>
-          <div className="kpi"><span className="muted">Formulaires abandonnés</span><b>{t.abandoned?.count ?? 0}</b></div>
-          <div className="kpi"><span className="muted">Upsells 1-Click acceptés</span><b>{t.post_purchase_accepted?.count ?? 0}</b></div>
+      <div className="topbar">
+        <h1>Accueil</h1>
+        {s.general.formEnabled ? <Badge tone="ok">Formulaire actif</Badge> : <Badge tone="err">Formulaire désactivé</Badge>}
+        <button className="btn" onClick={() => go("forms")}>
+          Modifier le formulaire
+        </button>
+      </div>
+      {!s.general.formEnabled && (
+        <div className="banner err">
+          Le formulaire COD est désactivé sur toute la boutique.{" "}
+          <button className="btn sm" onClick={() => go("settings:general")}>
+            Réactiver
+          </button>
         </div>
-      </Card>
-      <Card title="Dernières commandes" actions={<button className="btn sm" onClick={() => go("orders")}>Tout voir</button>}>
-        {!recent.data ? <Loading /> : (
+      )}
+      {a.uncertain > 0 && (
+        <div className="banner warn">
+          {a.uncertain} commande(s) en vérification auprès de Shopify (réconciliation automatique).{" "}
+          <button className="btn sm" onClick={() => go("orders")}>
+            Voir
+          </button>
+        </div>
+      )}
+      {a.sheets > 0 && (
+        <div className="banner err">
+          {a.sheets} envoi(s) vers Google Sheets en échec.{" "}
+          <button className="btn sm" onClick={() => go("integrations:sheets")}>
+            Corriger
+          </button>
+        </div>
+      )}
+      {a.meta > 0 && (
+        <div className="banner err">
+          {a.meta} événement(s) Meta en échec (7 jours).{" "}
+          <button className="btn sm" onClick={() => go("integrations:pixels")}>
+            Diagnostiquer
+          </button>
+        </div>
+      )}
+      {boot.google?.status === "revoked" && <div className="banner err">Connexion Google expirée ou révoquée : reconnectez votre compte.</div>}
+
+      {done < steps.length && (
+        <Section title="Guide de démarrage" help={`${done} sur ${steps.length} étapes terminées`}>
+          <div className="progress" style={{ marginBottom: 8 }}>
+            <div style={{ width: `${(done / steps.length) * 100}%` }} />
+          </div>
+          <ul className="steps">
+            {steps.map((x, i) => (
+              <li key={x.title}>
+                <span className={`step-dot${x.done ? " done" : ""}`}>{x.done ? "✓" : i + 1}</span>
+                <div style={{ flex: 1 }}>
+                  <b>{x.title}</b>
+                  <div className="muted small">{x.text}</div>
+                </div>
+                {!x.done && x.action}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      <div className="kpis" style={{ marginBottom: 14 }}>
+        <div className="kpi">
+          <span>Commandes (7 jours)</span>
+          <b>{t.orders?.count ?? 0}</b>
+        </div>
+        <div className="kpi">
+          <span>Montant COD à encaisser</span>
+          <b>{money(t.orders?.amount ?? 0, cur)}</b>
+        </div>
+        <div className="kpi">
+          <span>Taux de conversion</span>
+          <b>{stats.data?.conversionRate === null || stats.data?.conversionRate === undefined ? "—" : `${(stats.data.conversionRate * 100).toFixed(1)} %`}</b>
+        </div>
+        <div className="kpi">
+          <span>Formulaires abandonnés</span>
+          <b>{t.abandoned?.count ?? 0}</b>
+        </div>
+      </div>
+
+      <Section
+        title="Dernières commandes"
+        actions={
+          <>
+            <button className="btn sm" onClick={() => go("analytics")}>
+              Statistiques
+            </button>
+            <button className="btn sm" onClick={() => go("orders")}>
+              Tout voir
+            </button>
+          </>
+        }
+      >
+        {!recent.data ? (
+          <Loading />
+        ) : (
           <div className="table-wrap">
             <table>
               <tbody>
-                {recent.data.slice(0, 8).map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.shopify_order_name ?? "—"}</td>
-                    <td>{s.name ?? "—"}</td>
-                    <td>{money(s.total, s.currency ?? cur)}</td>
-                    <td>{statusBadge(s.status)}</td>
-                    <td className="small">{date(s.created_at)}</td>
+                {recent.data.slice(0, 8).map((x) => (
+                  <tr key={x.id}>
+                    <td>{x.shopify_order_name ?? "—"}</td>
+                    <td>{x.name ?? "—"}</td>
+                    <td>{money(x.total, x.currency ?? cur)}</td>
+                    <td>{statusBadge(x.status)}</td>
+                    <td className="small">{date(x.created_at)}</td>
                   </tr>
                 ))}
-                {!recent.data.length && <tr><td className="muted">Aucune commande pour l'instant.</td></tr>}
+                {!recent.data.length && (
+                  <tr>
+                    <td className="muted">Aucune commande pour l'instant.</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         )}
-      </Card>
+      </Section>
     </>
   );
 }

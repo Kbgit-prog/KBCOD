@@ -42,3 +42,22 @@ describe("Récupération des formulaires abandonnés", () => {
     expect((await recoveryData(shop, token))?.discountCode).toBeNull();
   });
 });
+
+describe("Statistiques détaillées", () => {
+  it("compare à la période précédente et regroupe par source UTM et produit", async () => {
+    const { statsDetailed } = await import("../src/server/services/stats");
+    const shop = await createShop("stats.myshopify.com");
+    await db`INSERT INTO stats_daily (shop_id, day, metric, count, amount_minor) VALUES
+      (${shop.id}, (now() AT TIME ZONE 'utc')::date, 'orders', 3, 30000),
+      (${shop.id}, (now() AT TIME ZONE 'utc')::date - 10, 'orders', 1, 10000)`;
+    const quote = { lines: [{ title: "Montre", quantity: 2, unitPrice: 5000 }] };
+    await db`INSERT INTO submissions (id, shop_id, status, total_minor, quote, utm) VALUES
+      (${uuid()}, ${shop.id}, 'created', 10000, ${db.json(quote)}, ${db.json({ utm_source: "facebook", utm_campaign: "promo" })}),
+      (${uuid()}, ${shop.id}, 'created', 10000, ${db.json(quote)}, ${db.json({})})`;
+    const s = await statsDetailed(shop.id, 7);
+    expect(s.totals.orders?.count).toBe(3);
+    expect(s.previous.orders?.count).toBe(1);
+    expect(s.utm.map((u) => u.source).sort()).toEqual(["(direct)", "facebook"]);
+    expect(s.products[0]).toMatchObject({ title: "Montre", orders: 2, quantity: 4, amount: 20000 });
+  });
+});

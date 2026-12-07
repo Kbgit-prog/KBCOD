@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Badge, Card, ErrorBanner, Loading, Select, Text, Toggle, statusBadge, date, useAction, useLoad } from "../components/ui";
-import { api } from "../lib/api";
+import { api, pickProducts } from "../lib/api";
+import { HowTo } from "../components/kit";
 import type { PageProps } from "../lib/types";
 
 interface Pixel {
@@ -11,6 +12,8 @@ interface Pixel {
   test_event_code: string | null;
   enabled: boolean;
   hasToken: boolean;
+  settings?: { productIds?: string[] };
+  productIds?: string[];
 }
 
 const PROVIDERS = [
@@ -20,6 +23,8 @@ const PROVIDERS = [
   { value: "pinterest", label: "Pinterest Tag (navigateur)" },
   { value: "google_ads", label: "Google Ads (navigateur)" },
   { value: "ga4", label: "Google Analytics 4 (navigateur)" },
+  { value: "taboola", label: "Taboola Pixel (navigateur)" },
+  { value: "kwai", label: "Kwai Pixel (si le script Kwai est déjà installé)" },
 ];
 
 export function TrackingPage({ boot, reloadBoot }: PageProps) {
@@ -31,6 +36,10 @@ export function TrackingPage({ boot, reloadBoot }: PageProps) {
 
   return (
     <>
+      <HowTo title="Comment configurer mes pixels ?">
+        1) « Ajouter un pixel » : choisissez la plateforme et collez l'ID du pixel. 2) Pour Meta, ajoutez le jeton Conversions API : les commandes sont envoyées depuis le serveur (fiable même avec les bloqueurs de pub) et dédupliquées avec le
+        navigateur. 3) Testez avec le « code d'événement test » dans le Gestionnaire d'événements Meta, puis videz-le. Un pixel limité à certains produits ne se déclenche que sur ces pages produits.
+      </HowTo>
       <Card title="Événements COD" actions={<button className="btn primary" disabled={busy} onClick={() => run(() => api("/settings", { method: "PUT", body: { tracking: t } }), "Paramètres de tracking enregistrés").then(reloadBoot)}>Enregistrer</button>}>
         <div className="stack">
           <div className="banner info small">
@@ -58,6 +67,10 @@ export function TrackingPage({ boot, reloadBoot }: PageProps) {
           </div>
           <Toggle label="InitiateCheckout à l'ouverture du formulaire (navigateur + serveur, dédupliqué)" checked={t.initiateCheckout} onChange={(v) => setT({ ...t, initiateCheckout: v })} />
           <Toggle label="Envoyer PageView depuis KB COD (désactivez si le pixel est déjà installé par Shopify)" checked={t.sendPageView} onChange={(v) => setT({ ...t, sendPageView: v })} />
+          <Toggle label="AddPaymentInfo quand le client commence à remplir le formulaire" checked={t.addPaymentInfo} onChange={(v) => setT({ ...t, addPaymentInfo: v })} />
+          <Toggle label="AddToCart quand le client clique « Ajouter au panier » du thème" checked={t.addToCart} onChange={(v) => setT({ ...t, addToCart: v })} />
+          <Toggle label="ViewContent sur la page produit" checked={t.viewContent} onChange={(v) => setT({ ...t, viewContent: v })} />
+          <Toggle label="Couper tous les événements envoyés par KB COD (diagnostic)" checked={t.disableAll} onChange={(v) => setT({ ...t, disableAll: v })} />
         </div>
       </Card>
 
@@ -82,13 +95,21 @@ export function TrackingPage({ boot, reloadBoot }: PageProps) {
                   <Text label="Code d'événement test (facultatif)" value={edit.test_event_code ?? ""} onChange={(v) => setEdit({ ...edit, test_event_code: v.trim() })} hint="Onglet « Tester les événements ». Videz-le en production." />
                 </>
               )}
+              <div className="row">
+                <Badge tone={edit.productIds?.length ? "info" : undefined}>{edit.productIds?.length ? `${edit.productIds.length} produit(s)` : "Tous les produits"}</Badge>
+                <button className="btn sm" onClick={async () => {
+                  const p = await pickProducts(true);
+                  if (p) setEdit({ ...edit, productIds: [...new Set([...(edit.productIds ?? []), ...p.map((x) => x.id)])] });
+                }}>Limiter à des produits</button>
+                {!!edit.productIds?.length && <button className="btn sm" onClick={() => setEdit({ ...edit, productIds: [] })}>Tous les produits</button>}
+              </div>
               <Toggle label="Actif" checked={edit.enabled ?? true} onChange={(v) => setEdit({ ...edit, enabled: v })} />
               <div className="row">
                 <button
                   className="btn primary"
                   disabled={busy || !edit.pixel_id || !edit.name}
                   onClick={async () => {
-                    const r = await run(() => api("/pixels", { body: { id: edit.id, provider: edit.provider, name: edit.name, pixelId: edit.pixel_id, capiToken: edit.capiToken || undefined, testEventCode: edit.test_event_code || null, enabled: edit.enabled ?? true } }), "Pixel enregistré");
+                    const r = await run(() => api("/pixels", { body: { id: edit.id, provider: edit.provider, name: edit.name, pixelId: edit.pixel_id, capiToken: edit.capiToken || undefined, testEventCode: edit.test_event_code || null, enabled: edit.enabled ?? true, productIds: edit.productIds ?? [] } }), "Pixel enregistré");
                     if (r) {
                       setEdit(null);
                       void pixels.reload();
@@ -115,7 +136,7 @@ export function TrackingPage({ boot, reloadBoot }: PageProps) {
                   <td>{p.provider === "meta" ? (p.hasToken ? <Badge tone="ok">Jeton configuré</Badge> : <Badge tone="warn">Navigateur seul</Badge>) : <span className="muted small">—</span>}{p.test_event_code && <Badge tone="info">Mode test</Badge>}</td>
                   <td>{p.enabled ? <Badge tone="ok">Actif</Badge> : <Badge>Inactif</Badge>}</td>
                   <td className="row">
-                    <button className="btn sm" onClick={() => setEdit({ ...p })}>Modifier</button>
+                    <button className="btn sm" onClick={() => setEdit({ ...p, productIds: p.settings?.productIds ?? [] })}>Modifier</button>
                     {p.provider === "meta" && p.hasToken && (
                       <button className="btn sm" disabled={busy} onClick={async () => {
                         const r = await run(() => api<{ ok: boolean; response: any }>(`/pixels/${p.id}/test`, { body: {} }));

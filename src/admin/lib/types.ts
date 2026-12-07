@@ -14,5 +14,5 @@ export interface Bootstrap {
 export interface PageProps {
   boot: Bootstrap;
   reloadBoot: () => Promise<void>;
-  go: (p: any) => void;
+  go: (p: string) => void;
 }

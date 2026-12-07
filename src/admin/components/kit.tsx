@@ -46,7 +46,7 @@ export function Stepper({ label, value, min, max, onChange, unit = "px" }: { lab
   return (
     <div className="boxed">
       <span className="boxed-label">{label}</span>
-      <div className="row between">
+      <div className="row between" style={{ flexWrap: "nowrap" }}>
         <input type="number" value={value} min={min} max={max} onChange={(e) => onChange(Math.min(max, Math.max(min, Number(e.target.value) || min)))} className="bare" />
         <span className="muted small">{unit}</span>
         <button type="button" className="sq" onClick={() => onChange(Math.max(min, value - 1))}>
@@ -343,5 +343,53 @@ export function HowTo({ title = "Comment ça marche ?", children }: { title?: st
       </button>
       {open && <div className="small" style={{ lineHeight: 1.5 }}>{children}</div>}
     </div>
+  );
+}
+
+/** Barre « Modifications non enregistrées » collée en haut. */
+export function SaveBar({ dirty, busy, onSave, onDiscard }: { dirty: boolean; busy?: boolean; onSave: () => void; onDiscard: () => void }) {
+  if (!dirty) return null;
+  return (
+    <div className="savebar">
+      <span>Modifications non enregistrées</span>
+      <button className="btn sm ghost" onClick={onDiscard}>
+        Annuler
+      </button>
+      <button className="btn sm" disabled={busy} onClick={onSave}>
+        {busy ? "…" : "Enregistrer"}
+      </button>
+    </div>
+  );
+}
+
+/** En-tête d'une sous-page avec retour. */
+export function SubHeader({ title, onBack, actions }: { title: ReactNode; onBack: () => void; actions?: ReactNode }) {
+  return (
+    <div className="topbar">
+      <button className="btn" onClick={onBack} aria-label="Retour">
+        ←
+      </button>
+      <h1>{title}</h1>
+      {actions}
+    </div>
+  );
+}
+
+/** Liste de rubriques cliquables (hub Paramètres / Intégrations). */
+export function Hub({ items }: { items: { key: string; title: string; desc: string; icon: IconName | string; badge?: ReactNode; onClick: () => void }[] }) {
+  return (
+    <section className="sec hub">
+      {items.map((i) => (
+        <button key={i.key} className="hub-item" onClick={i.onClick}>
+          <span style={{ fontSize: 20, width: 28, textAlign: "center" }}>{(ICONS as readonly string[]).includes(i.icon) ? <Icon name={i.icon as IconName} size={20} /> : i.icon}</span>
+          <span className="t">
+            <b>{i.title}</b>
+            <span className="muted small">{i.desc}</span>
+          </span>
+          {i.badge}
+          <span className="chev">›</span>
+        </button>
+      ))}
+    </section>
   );
 }

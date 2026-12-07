@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { Badge, Card, ErrorBanner, Loading, Select, Text, Toggle, statusBadge, date, useAction, useLoad } from "../components/ui";
+import { HowTo } from "../components/kit";
+
+const letter = (i: number) => (i < 26 ? String.fromCharCode(65 + i) : `A${String.fromCharCode(65 + i - 26)}`);
 import { api } from "../lib/api";
 import type { PageProps } from "../lib/types";
 
@@ -10,7 +13,9 @@ interface GoogleState {
     spreadsheetId: string | null;
     spreadsheetTitle: string | null;
     sheetTitle: string | null;
-    mapping: { header: string; source: string }[];
+    columns: string[];
+    insertAtTop: boolean;
+    abandonedSheetTitle: string | null;
     rowMode: "order" | "product";
     enabled: boolean;
     includeBlocked: boolean;
@@ -60,6 +65,10 @@ export function SheetsPage(_: PageProps) {
 
   return (
     <>
+      <HowTo>
+        1) Connectez votre compte Google. 2) Collez le lien de votre fichier (ou créez-en un). 3) Choisissez l'onglet et le contenu de chaque colonne, puis Enregistrer. Chaque nouvelle commande est ajoutée automatiquement ; en cas
+        d'erreur Google, KB COD réessaie pendant 24 h et rien n'est perdu (bouton « Relancer les échecs »). Une commande n'est jamais écrite deux fois.
+      </HowTo>
       {!data.configured && <div className="banner warn">GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET ne sont pas configurés sur le serveur (voir guide d'installation).</div>}
       <Card title="Compte Google">
         {c && c.status === "connected" ? (
@@ -100,7 +109,7 @@ export function SheetsPage(_: PageProps) {
                 const title = prompt("Nom du nouveau fichier", "Commandes COD");
                 if (!title) return;
                 const r = await run(() => api<typeof sheetInfo>("/google/create", { body: { title } }), "Fichier créé");
-                if (r) { setSheetInfo(r); setCfg({ ...cfg, spreadsheetId: r.id, spreadsheetTitle: r.title, sheetTitle: r.sheets[0]?.title ?? null }); }
+                if (r) { setSheetInfo(r); setCfg({ ...cfg, spreadsheetId: r.id, spreadsheetTitle: r.title, sheetTitle: r.sheets[0]?.title ?? null, abandonedSheetTitle: r.sheets.find((x) => x.title === "Abandons")?.title ?? cfg.abandonedSheetTitle }); }
               }}>Créer un fichier</button>
             </div>
             {sheetInfo && (
@@ -109,27 +118,39 @@ export function SheetsPage(_: PageProps) {
             <Select label="Format" value={cfg.rowMode} onChange={(v) => setCfg({ ...cfg, rowMode: v })} options={[{ value: "order", label: "Une ligne par commande" }, { value: "product", label: "Une ligne par produit" }]} />
             <Toggle label="Synchronisation automatique activée" checked={cfg.enabled} onChange={(v) => setCfg({ ...cfg, enabled: v })} />
             <Toggle label="Inclure aussi les commandes bloquées" checked={cfg.includeBlocked} onChange={(v) => setCfg({ ...cfg, includeBlocked: v })} />
-            <h3>Correspondance des colonnes</h3>
-            <p className="muted small">Chaque en-tête doit exister dans la ligne 1 de la feuille. Les nouvelles lignes sont toujours ajoutées à la fin : aucune donnée existante n'est écrasée.</p>
-            {cfg.mapping.map((m, i) => (
-              <div key={i} className="mapping-row">
-                <input type="text" value={m.header} onChange={(e) => setCfg({ ...cfg, mapping: cfg.mapping.map((x, j) => (j === i ? { ...x, header: e.target.value } : x)) })} placeholder="En-tête de colonne" aria-label="En-tête" />
-                <select value={m.source} onChange={(e) => setCfg({ ...cfg, mapping: cfg.mapping.map((x, j) => (j === i ? { ...x, source: e.target.value } : x)) })}>
-                  {sourceOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  {!sourceOptions.some((o) => o.value === m.source) && <option value={m.source}>{m.source}</option>}
-                </select>
-                <button className="icon-btn" onClick={() => setCfg({ ...cfg, mapping: cfg.mapping.filter((_, j) => j !== i) })}>✕</button>
-              </div>
-            ))}
+            <Toggle label="Ajouter les nouvelles commandes en haut (ligne 2) au lieu de la fin" checked={cfg.insertAtTop} onChange={(v) => setCfg({ ...cfg, insertAtTop: v })} />
+            <Text label="Onglet des commandes abandonnées (facultatif)" value={cfg.abandonedSheetTitle ?? ""} onChange={(v) => setCfg({ ...cfg, abandonedSheetTitle: v || null })} placeholder="Abandons" hint="Si renseigné, chaque formulaire abandonné est ajouté dans cet onglet (créé automatiquement avec « Créer un fichier »)." />
+            <h3>Colonnes de la feuille</h3>
+            <p className="muted small">Choisissez ce que contient chaque colonne (A, B, C…). « — Vide — » laisse la colonne libre pour vos notes (statut d'appel, livreur…) : KB COD n'y écrit jamais.</p>
+            <div className="col-grid">
+              {cfg.columns.map((src, i) => (
+                <div className="col" key={i}>
+                  <span className="col-letter">
+                    {letter(i)}
+                    <button className="icon-btn" style={{ float: "right", padding: 0, fontSize: 12 }} title="Retirer la colonne" onClick={() => setCfg({ ...cfg, columns: cfg.columns.filter((_, j) => j !== i) })}>
+                      ✕
+                    </button>
+                  </span>
+                  <select value={src} onChange={(e) => setCfg({ ...cfg, columns: cfg.columns.map((x, j) => (j === i ? e.target.value : x)) })}>
+                    <option value="">— Vide —</option>
+                    {sourceOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    {src && !sourceOptions.some((o) => o.value === src) && <option value={src}>{src}</option>}
+                  </select>
+                  <div className="row" style={{ justifyContent: "center", paddingBottom: 4 }}>
+                    <button className="icon-btn" disabled={i === 0} title="Vers la gauche" onClick={() => { const c2 = [...cfg.columns]; [c2[i - 1], c2[i]] = [c2[i]!, c2[i - 1]!]; setCfg({ ...cfg, columns: c2 }); }}>◀</button>
+                    <button className="icon-btn" disabled={i === cfg.columns.length - 1} title="Vers la droite" onClick={() => { const c2 = [...cfg.columns]; [c2[i + 1], c2[i]] = [c2[i]!, c2[i + 1]!]; setCfg({ ...cfg, columns: c2 }); }}>▶</button>
+                  </div>
+                </div>
+              ))}
+            </div>
             <div className="row">
-              <button className="btn" onClick={() => setCfg({ ...cfg, mapping: [...cfg.mapping, { header: "Nouvelle colonne", source: "date" }] })}>+ Colonne</button>
-              <button className="btn" disabled={busy || !c.spreadsheetId} onClick={async () => { const r = await run(() => api<{ headers: string[] }>("/google/headers", { body: {} })); if (r) setHeaders(r.headers); }}>Lire les en-têtes de la feuille</button>
-              <button className="btn" disabled={busy || !c.spreadsheetId} onClick={() => run(() => api<{ written: boolean }>("/google/write-headers", { body: {} })).then((r) => r && alert(r.written ? "En-têtes écrits en ligne 1." : "La ligne 1 n'est pas vide : rien n'a été modifié."))}>Écrire les en-têtes (ligne 1 vide)</button>
+              <button className="btn" disabled={cfg.columns.length >= 52} onClick={() => setCfg({ ...cfg, columns: [...cfg.columns, ""] })}>+ Colonne</button>
+              <button className="btn" disabled={busy || !c.spreadsheetId} onClick={async () => { const r = await run(() => api<{ headers: string[] }>("/google/headers", { body: {} })); if (r) setHeaders(r.headers); }}>Lire la ligne 1 de la feuille</button>
+              <button className="btn" disabled={busy || !c.spreadsheetId} onClick={() => run(() => api<{ written: boolean }>("/google/write-headers", { body: {} })).then((r) => r && alert(r.written ? "Titres écrits en ligne 1." : "La ligne 1 n'est pas vide : rien n'a été modifié."))}>Écrire les titres (si ligne 1 vide)</button>
             </div>
             {headers && (
               <div className="small">
-                En-têtes trouvés : {headers.filter(Boolean).map((h) => <Badge key={h} tone={cfg.mapping.some((m) => m.header.trim().toLowerCase() === h.toLowerCase()) ? "ok" : undefined}>{h}</Badge>)}
-                {cfg.mapping.filter((m) => !headers.some((h) => h.toLowerCase() === m.header.trim().toLowerCase())).map((m) => <Badge key={m.header} tone="err">manquant : {m.header}</Badge>)}
+                Ligne 1 actuelle : {headers.map((h, i) => <Badge key={i}>{letter(i)} : {h || "—"}</Badge>)}
               </div>
             )}
           </div>
