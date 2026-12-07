@@ -393,7 +393,20 @@ function mount(cfg: StorefrontConfig, product: ProductData | null) {
   }
 
   // Lien de récupération d'un formulaire abandonné : ouvre directement le formulaire.
-  if (new URLSearchParams(location.search).get("kbcod") === "open") setTimeout(() => window.KBCOD?.forms[0]?.open(), 300);
+  const qs = new URLSearchParams(location.search);
+  if (qs.get("kbcod") === "open") {
+    const token = qs.get("kbr");
+    const openForm = () => setTimeout(() => window.KBCOD?.forms[0]?.open(), 300);
+    if (token && /^KBR-[A-Za-z0-9_-]{10,36}$/.test(token)) {
+      fetch(`${cfg.backend}/sf/recover?shop=${encodeURIComponent(cfg.shop)}&token=${encodeURIComponent(token)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { fields?: Record<string, unknown>; variantId?: string; quantity?: number; discountCode?: string | null } | null) => {
+          if (d) window.KBCOD?.forms[0]?.prefill(d.fields ?? {}, { variantId: d.variantId, quantity: d.quantity, discountCode: d.discountCode });
+        })
+        .catch(() => undefined)
+        .finally(openForm);
+    } else openForm();
+  }
 
   // Suivi du changement de variante dans le thème.
   let lastVariant = product.selectedVariantId;

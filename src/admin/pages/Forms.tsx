@@ -1,100 +1,74 @@
-import { useState } from "react";
-import { Badge, Card, ErrorBanner, Loading, date, useAction, useLoad } from "../components/ui";
+import { useEffect, useState } from "react";
+import { ErrorBanner, Loading, useAction, useLoad } from "../components/ui";
 import { api } from "../lib/api";
 import type { PageProps } from "../lib/types";
 import { FormBuilder, type FormRecord } from "./FormBuilder";
 
+/** « Créateur de formulaire » : ouvre directement le formulaire principal, avec un sélecteur pour les autres. */
 export function FormsPage(props: PageProps) {
-  const { data, error, reload } = useLoad<(FormRecord & { updated_at: string })[]>("/forms");
-  const [editing, setEditing] = useState<FormRecord | null>(null);
+  const { data, setData, error, reload } = useLoad<(FormRecord & { updated_at: string })[]>("/forms");
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [menu, setMenu] = useState(false);
   const { busy, run } = useAction();
 
-  if (editing) {
-    return (
-      <FormBuilder
-        {...props}
-        form={editing}
-        onClose={() => {
-          setEditing(null);
-          void reload();
-        }}
-      />
-    );
-  }
+  useEffect(() => {
+    if (data && (!currentId || !data.some((f) => f.id === currentId))) setCurrentId(data.find((f) => f.is_default)?.id ?? data[0]?.id ?? null);
+  }, [data, currentId]);
+
   if (!data) return error ? <ErrorBanner error={error} /> : <Loading />;
-  return (
-    <Card
-      title="Formulaires"
-      actions={
-        <button
-          className="btn primary"
-          disabled={busy}
-          onClick={async () => {
-            const name = prompt("Nom du nouveau formulaire", "Formulaire produit");
-            if (!name) return;
-            const f = await run(() => api<FormRecord>("/forms", { body: { name } }), "Formulaire créé");
-            if (f) setEditing({ ...f, products: [] });
-          }}
-        >
-          Nouveau formulaire
-        </button>
-      }
-    >
-      <p className="muted small">
-        Le formulaire principal s'applique à toute la boutique. Créez d'autres formulaires et associez-les à des produits précis (onglet « Produits » du constructeur).
-      </p>
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Nom</th>
-              <th>Type</th>
-              <th>Produits</th>
-              <th>Statut</th>
-              <th>Modifié</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {data.map((f) => (
-              <tr key={f.id}>
-                <td>
-                  <b>{f.name}</b> {f.is_default && <Badge tone="info">Principal</Badge>}
-                </td>
-                <td>{f.config.settings.mode === "popup" ? "Popup" : "Embedded"}</td>
-                <td>{f.is_default ? <span className="muted">Tous les autres</span> : f.products.length}</td>
-                <td>{f.active ? <Badge tone="ok">Actif</Badge> : <Badge>Inactif</Badge>}</td>
-                <td className="small">{date(f.updated_at)}</td>
-                <td>
-                  <div className="row">
-                    <button className="btn sm primary" onClick={() => setEditing(f)}>
-                      Modifier
-                    </button>
-                    <button className="btn sm" disabled={busy} onClick={() => run(() => api(`/forms/${f.id}/duplicate`, { body: {} }), "Formulaire dupliqué").then(reload)}>
-                      Dupliquer
-                    </button>
-                    {!f.is_default && (
-                      <>
-                        <button className="btn sm" disabled={busy} onClick={() => run(() => api(`/forms/${f.id}`, { method: "PUT", body: { active: !f.active } }), f.active ? "Désactivé" : "Activé").then(reload)}>
-                          {f.active ? "Désactiver" : "Activer"}
-                        </button>
-                        {f.active && (
-                          <button className="btn sm" disabled={busy} onClick={() => confirm("Définir comme formulaire principal ?") && run(() => api(`/forms/${f.id}/default`, { body: {} }), "Formulaire principal modifié").then(reload)}>
-                            Définir principal
-                          </button>
-                        )}
-                        <button className="btn sm danger" disabled={busy} onClick={() => confirm(`Supprimer « ${f.name} » ?`) && run(() => api(`/forms/${f.id}`, { method: "DELETE" }), "Formulaire supprimé").then(reload)}>
-                          Supprimer
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
+  const form = data.find((f) => f.id === currentId);
+  if (!form) return <Loading />;
+
+  const act = async (fn: () => Promise<unknown>, msg: string) => {
+    setMenu(false);
+    await run(fn, msg);
+    await reload();
+  };
+  const toolbar = (
+    <div className="row" style={{ position: "relative" }}>
+      <select className="plain" style={{ width: "auto", maxWidth: 220 }} value={form.id} onChange={(e) => setCurrentId(e.target.value)} aria-label="Formulaire">
+        {data.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.name}
+            {f.is_default ? " (principal)" : f.active ? "" : " (inactif)"}
+          </option>
+        ))}
+      </select>
+      <button className="btn" onClick={() => setMenu(!menu)} disabled={busy}>
+        ⋯ Gérer
+      </button>
+      {menu && (
+        <div className="popover add-list" style={{ top: "100%", right: 0, marginTop: 4, minWidth: 260 }}>
+          <button
+            onClick={async () => {
+              setMenu(false);
+              const name = prompt("Nom du nouveau formulaire (ex. Formulaire produit X)", "Nouveau formulaire");
+              if (!name) return;
+              const f = await run(() => api<FormRecord>("/forms", { body: { name } }), "Formulaire créé");
+              await reload();
+              if (f) setCurrentId(f.id);
+            }}
+          >
+            ＋ Nouveau formulaire
+          </button>
+          <button onClick={() => act(() => api(`/forms/${form.id}/duplicate`, { body: {} }), "Formulaire dupliqué")}>⧉ Dupliquer ce formulaire</button>
+          {!form.is_default && (
+            <>
+              <button onClick={() => act(() => api(`/forms/${form.id}`, { method: "PUT", body: { active: !form.active } }), form.active ? "Formulaire désactivé" : "Formulaire activé")}>
+                {form.active ? "⏸ Désactiver" : "▶ Activer"}
+              </button>
+              {form.active && (
+                <button onClick={() => confirm("Ce formulaire deviendra celui de toute la boutique. Continuer ?") && act(() => api(`/forms/${form.id}/default`, { body: {} }), "Formulaire principal modifié")}>★ Définir comme principal</button>
+              )}
+              <button onClick={() => confirm(`Supprimer « ${form.name} » ?`) && act(() => api(`/forms/${form.id}`, { method: "DELETE" }), "Formulaire supprimé")}>🗑 Supprimer</button>
+            </>
+          )}
+          <p className="help" style={{ padding: "4px 10px" }}>
+            Le formulaire principal s'affiche sur tous les produits. Un autre formulaire remplace le principal sur les produits que vous lui associez.
+          </p>
+        </div>
+      )}
+    </div>
   );
+  return <FormBuilder key={form.id} {...props} form={form} toolbar={toolbar} onSaved={(f) => setData(data.map((x) => (x.id === f.id ? { ...x, ...f } : x)))} />;
 }

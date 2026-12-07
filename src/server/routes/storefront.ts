@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { recoveryData } from "../services/abandoned";
+import { withRecoveryCode } from "../services/orders";
 import { cors } from "hono/cors";
 import { partialSchema, quoteRequestSchema, submitSchema, trackSchema } from "../../shared/api-types";
 import { computeQuote } from "../../shared/pricing";
@@ -55,6 +57,14 @@ storefront.get("/config", async (c) => {
   return c.json(await buildStorefrontConfig(shop));
 });
 
+storefront.get("/recover", async (c) => {
+  const shop = await getShopByDomain(c.req.query("shop") ?? "");
+  if (!shop || shop.uninstalled_at) return c.json({ error: "Boutique inconnue" }, 404);
+  c.header("Cache-Control", "no-store");
+  const data = await recoveryData(shop, c.req.query("token") ?? "");
+  return data ? c.json(data) : c.json({ error: "Lien expiré" }, 404);
+});
+
 storefront.post("/quote", async (c) => {
   const parsed = quoteRequestSchema.safeParse(await readJson(c));
   if (!parsed.success) return c.json({ ok: false, message: "Requête invalide" }, 400);
@@ -66,7 +76,14 @@ storefront.post("/quote", async (c) => {
   const catalog = await loadVariants(await shopClient(shop), [p.variantId, ...offerVariantIds(offers, p)]);
   const quote = computeQuote(
     { ...p, country: p.country },
-    { catalog, offers, shippingRates: settings.orders.shippingRates, discountCodes: settings.orders.discountCodes, allowOutOfStock: settings.orders.allowOutOfStock },
+    {
+      catalog,
+      offers,
+      shippingRates: settings.orders.shippingRates,
+      discountCodes: await withRecoveryCode(shop, settings.orders.discountCodes, p.discountCode),
+      allowOutOfStock: settings.orders.allowOutOfStock,
+      fee: settings.general.codFee.enabled ? { label: settings.general.codFee.label, amount: settings.general.codFee.amount } : null,
+    },
   );
   return c.json({ ok: quote.errors.length === 0, quote });
 });

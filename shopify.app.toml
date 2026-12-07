@@ -11,7 +11,7 @@ include_config_on_deploy = true
 
 [access_scopes]
 # Installation gérée par Shopify (pas de flux OAuth hérité).
-scopes = "read_products,read_inventory,read_orders,write_orders,read_customers,write_customers,write_order_edits,read_fulfillments"
+scopes = "read_products,read_inventory,read_orders,write_orders,read_customers,write_customers,write_order_edits,read_fulfillments,read_themes"
 use_legacy_install_flow = false
 
 [auth]

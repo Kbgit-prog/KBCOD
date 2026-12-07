@@ -204,6 +204,17 @@ export class KbForm {
     this.render();
   }
 
+  /** Lien de récupération : préremplit les champs, la variante, la quantité et la remise. */
+  prefill(values: Record<string, unknown>, opts: { variantId?: string | null; quantity?: number | null; discountCode?: string | null } = {}): void {
+    for (const el of this.o.config.elements) {
+      if (el.type === "field" && values[el.key] !== undefined && values[el.key] !== null) this.values[el.key] = values[el.key] as Values[string];
+    }
+    if (opts.variantId && this.o.product.variants.some((v) => v.id === opts.variantId)) this.variantId = opts.variantId;
+    if (opts.quantity && opts.quantity > 0) this.quantity = opts.quantity;
+    this.render();
+    if (opts.discountCode) void this.applyDiscount(opts.discountCode);
+  }
+
   destroy(): void {
     this.timers.forEach((t) => clearInterval(t));
     this.root.replaceChildren();

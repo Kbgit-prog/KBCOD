@@ -1,4 +1,6 @@
 import type { SubmitPayload, SubmitResponse } from "../../shared/api-types";
+import { markRecovered, recoveryDiscountCode } from "./abandoned";
+import type { DiscountCode } from "../../shared/offers-schema";
 import { codAvailable, computeQuote, fromMinor, type Quote } from "../../shared/pricing";
 import { appliesToProduct, type PostPurchase } from "../../shared/offers-schema";
 import { sql, type Sql } from "../db";
@@ -315,7 +317,7 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
       catalog,
       offers,
       shippingRates: settings.orders.shippingRates,
-      discountCodes: settings.orders.discountCodes,
+      discountCodes: await withRecoveryCode(shop, settings.orders.discountCodes, payload.discountCode),
       allowOutOfStock: settings.orders.allowOutOfStock || form.config.settings.outOfStock === "allow",
       fee: settings.general.codFee.enabled ? { label: settings.general.codFee.label, amount: settings.general.codFee.amount } : null,
     },
@@ -465,6 +467,8 @@ export async function handleSubmit(payload: SubmitPayload, ctx: RequestContext):
 export async function afterOrderCreated(shop: ShopRow, sub: SubmissionRow, formId: string | null, hasPostPurchase: boolean, ctx?: RequestContext) {
   await bumpStat(shop.id, formId, "orders", Number(sub.total_minor ?? 0));
   await sql()`UPDATE abandoned SET status = 'converted' WHERE shop_id = ${shop.id} AND id = ${sub.id}`;
+  const recovery = (sub.quote as Quote | null)?.discounts.find((d) => d.source.startsWith("code:KBR-"));
+  if (recovery) await markRecovered(shop.id, recovery.source.slice(5));
   // Avec un upsell 1-Click, on attend la décision du client (max 3 min) avant Sheets/Meta pour transmettre le montant final.
   await enqueueAfterOrder(shop, sub, hasPostPurchase ? 3 * 60_000 : 0);
   if (!hasPostPurchase && ctx?.defer) {
@@ -602,4 +606,10 @@ export async function declinePostPurchase(shop: ShopRow, submissionId: string): 
 async function releaseDeferredJobs(shopId: string, submissionId: string) {
   await sql()`UPDATE jobs SET run_at = now() WHERE shop_id = ${shopId} AND status = 'pending'
     AND dedupe_key IN (${`sheets:${submissionId}`}, ${`meta:${submissionId}:submit`}, ${`notify:${submissionId}:confirmation`})`;
+}
+
+/** Ajoute la remise de relance si le code est un jeton de récupération valide. */
+export async function withRecoveryCode(shop: ShopRow, codes: DiscountCode[], code: string | null | undefined): Promise<DiscountCode[]> {
+  const r = await recoveryDiscountCode(shop, code);
+  return r ? [...codes, r] : codes;
 }

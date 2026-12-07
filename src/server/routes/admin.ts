@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { themeEmbedStatus } from "../services/theme";
 import { z } from "zod";
 import { OFFER_TYPES } from "../../shared/offers-schema";
 import { validateCustomCss } from "../../shared/css-validate";
@@ -180,6 +181,8 @@ admin.post("/css/validate", async (c) => {
 
 admin.post("/publish", async (c) => c.json(await forms.publishConfig(S(c))));
 
+admin.get("/theme/status", async (c) => c.json(await themeEmbedStatus(await shopClient(S(c)))));
+
 admin.get("/products", async (c) => c.json(await searchProducts(await shopClient(S(c)), c.req.query("q") ?? "")));
 
 // ---------- Offres ----------
@@ -210,7 +213,7 @@ admin.delete("/offers/:id", async (c) => {
 
 // ---------- Paramètres ----------
 
-const SECTIONS = ["fraud", "otp", "providers", "notifications", "orders", "abandoned", "tracking", "dataRetentionDays"] as const;
+const SECTIONS = ["fraud", "otp", "providers", "notifications", "orders", "abandoned", "tracking", "general", "visibility", "integrations", "dataRetentionDays"] as const;
 
 admin.put("/settings", async (c) => {
   const shop = S(c);
@@ -487,22 +490,24 @@ admin.post("/pixels", async (c) => {
   const body = z
     .object({
       id: z.string().uuid().optional(),
-      provider: z.enum(["meta", "tiktok", "snapchat", "pinterest", "google_ads", "ga4"]),
+      provider: z.enum(["meta", "tiktok", "snapchat", "pinterest", "google_ads", "ga4", "taboola", "kwai"]),
       name: z.string().min(1).max(100),
       pixelId: z.string().regex(/^[A-Za-z0-9_\-/]{3,64}$/),
       capiToken: z.string().max(1000).optional(),
       testEventCode: z.string().max(50).nullable().optional(),
       enabled: z.boolean(),
+      productIds: z.array(z.string().regex(/^\d{1,20}$/)).max(500).optional(),
     })
     .parse(await c.req.json());
+  const pixelSettings = { productIds: body.productIds ?? [] };
   const tokenEnc = body.capiToken ? encrypt(body.capiToken) : undefined;
   if (body.id) {
-    await sql()`UPDATE pixels SET name = ${body.name}, pixel_id = ${body.pixelId}, enabled = ${body.enabled}, test_event_code = ${body.testEventCode ?? null},
+    await sql()`UPDATE pixels SET name = ${body.name}, pixel_id = ${body.pixelId}, enabled = ${body.enabled}, test_event_code = ${body.testEventCode ?? null}, settings = ${sql().json(pixelSettings)},
       capi_token_enc = ${tokenEnc === undefined ? sql()`capi_token_enc` : tokenEnc}, updated_at = now()
       WHERE id = ${body.id} AND shop_id = ${shop.id}`;
   } else {
-    await sql()`INSERT INTO pixels (shop_id, provider, name, pixel_id, capi_token_enc, test_event_code, enabled)
-      VALUES (${shop.id}, ${body.provider}, ${body.name}, ${body.pixelId}, ${tokenEnc ?? null}, ${body.testEventCode ?? null}, ${body.enabled})`;
+    await sql()`INSERT INTO pixels (shop_id, provider, name, pixel_id, capi_token_enc, test_event_code, enabled, settings)
+      VALUES (${shop.id}, ${body.provider}, ${body.name}, ${body.pixelId}, ${tokenEnc ?? null}, ${body.testEventCode ?? null}, ${body.enabled}, ${sql().json(pixelSettings)})`;
   }
   await audit(shop.id, "pixel.save", { provider: body.provider });
   await republish(shop);

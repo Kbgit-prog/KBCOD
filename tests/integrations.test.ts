@@ -237,3 +237,15 @@ describe("Confidentialité", () => {
     expect(rows[0]!.n).toBe(0);
   });
 });
+
+describe("État de l'intégration au thème", () => {
+  it("détecte l'app embed activé ou désactivé", async () => {
+    const { embedEnabledIn } = await import("../src/server/services/theme");
+    const on = `/* commentaire Shopify */\n${JSON.stringify({ current: { blocks: { "1": { type: "shopify://apps/kb-cod/blocks/app-embed/abc-123", disabled: false } } } })}`;
+    const off = JSON.stringify({ current: { blocks: { "1": { type: "shopify://apps/kb-cod/blocks/app-embed/abc-123", disabled: true } } } });
+    const none = JSON.stringify({ current: { blocks: {} } });
+    expect(embedEnabledIn(on)).toBe(true);
+    expect(embedEnabledIn(off)).toBe(false);
+    expect(embedEnabledIn(none)).toBe(false);
+  });
+});
