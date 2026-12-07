@@ -18,6 +18,7 @@ import * as sheets from "../services/sheets";
 import {
   audit,
   exchangeToken,
+  missingScopes,
   getShopByDomain,
   saveToken,
   shopClient,
@@ -59,6 +60,14 @@ admin.use("*", async (c, next) => {
     }
   } else if (!shop.app_installation_gid) {
     shop = await syncShopInfo(shop);
+  } else if (missingScopes(shop.scopes).length && Date.now() - (shop.updated_at?.getTime() ?? 0) > 5 * 60_000) {
+    // Nouveaux scopes acceptés par le marchand : nouvel échange pour un jeton à jour (au plus toutes les 5 min).
+    try {
+      shop = await saveToken(verified.shop, verified.app.clientId, await exchangeToken(verified.shop, verified.app.clientId, token));
+      log("info", "auth.rescoped", { shop: verified.shop, missing: missingScopes(shop.scopes) });
+    } catch (e) {
+      log("warn", "auth.rescope_failed", { shop: verified.shop, error: errMsg(e) });
+    }
   }
   c.set("shop", shop);
   try {

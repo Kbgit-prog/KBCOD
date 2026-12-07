@@ -23,6 +23,19 @@ export interface ShopRow {
   settings: unknown;
   installed_at: Date;
   uninstalled_at: Date | null;
+  updated_at?: Date;
+}
+
+/** Scopes déclarés dans shopify.app.toml (garder synchronisé). */
+export const REQUIRED_SCOPES = [
+  "read_products", "read_inventory", "read_orders", "write_orders", "read_customers",
+  "write_customers", "write_order_edits", "read_fulfillments", "read_themes",
+];
+
+/** Scopes requis absents du jeton (write_x implique read_x). */
+export function missingScopes(granted: string, required: string[] = REQUIRED_SCOPES): string[] {
+  const set = new Set(granted.split(",").map((s) => s.trim()).filter(Boolean));
+  return required.filter((s) => !set.has(s) && !(s.startsWith("read_") && set.has(`write_${s.slice(5)}`)));
 }
 
 export async function getShopByDomain(domain: string): Promise<ShopRow | null> {
